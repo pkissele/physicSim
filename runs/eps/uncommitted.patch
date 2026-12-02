@@ -1,0 +1,194 @@
+diff --git a/include/tree.h b/include/tree.h
+index 182b42e..93b8493 100644
+--- a/include/tree.h
++++ b/include/tree.h
+@@ -75,4 +75,7 @@ class quadTreeSim {
+         std::unordered_set<int> usedNbrs;
+ 
+         std::ostringstream buffer;
++        std::ostringstream diagBuffer;
++        std::vector<double> bodyPot;
++        bool logEnergy = false;
+ };
+diff --git a/runs/commit.txt b/runs/commit.txt
+index fb1b4ab..7255440 100644
+--- a/runs/commit.txt
++++ b/runs/commit.txt
+@@ -1 +1 @@
+-9171f26ae4aadd8532634b1e4eca00514b7652e8
++2a97d93da48bacd38628e686fb8ee0ef96a43369
+diff --git a/scripts/sweep.sh b/scripts/sweep.sh
+index df14380..20d90fd 100755
+--- a/scripts/sweep.sh
++++ b/scripts/sweep.sh
+@@ -4,6 +4,8 @@ set -e
+ CONSTS_FILE="include/consts.h"
+ MASSES=(1 5 10 15 20 25 30 35 40 45 50 55 60 65 70 75 80)
+ SEEDS=(1 2 3 4 5)
++N_BODIES=100000
++EPS=0.5
+ STEPS=$((1500 + 100))
+ OUT=runs
+ mkdir -p "$OUT"
+@@ -15,6 +17,10 @@ for mass in "${MASSES[@]}"; do
+         sed -i "s/constexpr double centMass = [0-9.]*/constexpr double centMass = $mass/" "$CONSTS_FILE"
+         sed -i "s/constexpr int SEED = [-0-9.]*/constexpr int SEED = $seed/" "$CONSTS_FILE"
+         sed -i "s/constexpr int runSteps = [0-9.]*/constexpr int runSteps = $STEPS/" "$CONSTS_FILE"
++        sed -i "s/constexpr int N = [0-9]*/constexpr int N = $N_BODIES/" "$CONSTS_FILE"
++        sed -i "s/constexpr float gravEpsilon = [0-9.]*/constexpr float gravEpsilon = $EPS/" "$CONSTS_FILE"
++        sed -i "s/constexpr bool LOG_ENERGY = [a-z]*/constexpr bool LOG_ENERGY = true/" "$CONSTS_FILE"
++        cp "$CONSTS_FILE" "$OUT/consts_M${mass}_s${seed}_e${EPS}.h"
+         cmake --build build
+  
+         ./build/runSim --headless
+diff --git a/src/tree.cpp b/src/tree.cpp
+index 975097c..e84c74b 100644
+--- a/src/tree.cpp
++++ b/src/tree.cpp
+@@ -12,6 +12,7 @@
+ #include <unordered_set>
+ #include <sstream>
+ #include <fstream>
++#include <filesystem>
+ 
+ #include <Eigen/Dense>
+ 
+@@ -31,7 +32,8 @@ using namespace std;
+ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
+     buffer << curStep * dt << endl;
+     cout << curStep << endl;
+-    // double kinEnergy = 0, potEnergy = 0;
++    logEnergy = LOG_ENERGY;
++    if (logEnergy) bodyPot.assign(N, 0.0);
+ 
+     // half-step velocity (kick)
+     for (int i = 0; i < N; i++) {
+@@ -98,23 +100,36 @@ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
+     for (int i = 0; i < N; i++) {
+         bodies.vx[i] += 0.5f * bodies.axNew[i] * dt;
+         bodies.vy[i] += 0.5f * bodies.ayNew[i] * dt;
+-        // if (LOG_ENERGY) {
+-        //     kinEnergy += 0.5f * bodies.mass[i] * ((sq(bodies.vx[i])+sq(bodies.vy[i])));
+-        // }
+-    }
+-    //
+-    // if (LOG_ENERGY) {
+-    //     cout << "Energy: " << scientific << kinEnergy + potEnergy << endl;
+-    //     cout << "Kinetic: " << scientific << kinEnergy << endl;
+-    //     cout << "Potential: " << scientific << potEnergy << endl;
+-    // }
++    }
++
++    if (LOG_ENERGY) {
++        double kinEnergy = 0, potEnergy = 0, momX = 0, momY = 0, totMass = 0;
++        #pragma omp parallel for reduction(+:kinEnergy,potEnergy,momX,momY,totMass)
++        for (int i = 0; i < N; i++) {
++            kinEnergy += 0.5 * bodies.mass[i] * (sq(bodies.vx[i]) + sq(bodies.vy[i]));
++            potEnergy += bodyPot[i];
++            momX += bodies.mass[i] * bodies.vx[i];
++            momY += bodies.mass[i] * bodies.vy[i];
++            totMass += bodies.mass[i];
++        }
++        // t, bodies left after culling, K, W, px, py, M
++        diagBuffer.precision(10);
++        diagBuffer << (curStep + 1) * dt << " " << N << " " << kinEnergy << " " << potEnergy << " "
++                   << momX << " " << momY << " " << totMass << endl;
++    }
+     swap(bodies.ax, bodies.axNew);
+     swap(bodies.ay, bodies.ayNew);
+ 
+     if (curStep == runSteps) {
+-        std::ofstream file("output/counterM" + to_string((int)centMass) + "_s" + to_string(SEED) + ".txt");
++        string runName = "M" + to_string((int)centMass) + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
++        std::ofstream file("output/counter" + runName + ".txt");
+         cout << "wrote file" << endl;
+         file << buffer.str();
++        if (LOG_ENERGY) {
++            filesystem::create_directories("output/diag");
++            std::ofstream diagFile("output/diag/diag" + runName + ".txt");
++            diagFile << diagBuffer.str();
++        }
+         return true;
+     }
+     return false;
+@@ -329,7 +344,7 @@ void quadTreeSim::computeAccelSubtree(int nInd) {
+     int cnt = tree[nInd].hi - tree[nInd].lo;
+     if (cnt <= ACCEL_TASK_SIZE || tree[nInd].firstChild == -1) {
+         for (int i = tree[nInd].lo; i < tree[nInd].hi; i++)
+-            computeAccel(i, theta, bodies.axNew, bodies.ayNew, false, nullptr);
++            computeAccel(i, theta, bodies.axNew, bodies.ayNew, logEnergy, bodyPot.data());
+         return;
+     }
+     int fc = tree[nInd].firstChild;
+@@ -346,6 +361,7 @@ void quadTreeSim::computeAccelSubtree(int nInd) {
+ 
+ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, vector<float>& ayOut, bool DO_INFO, double* potEnergy) {
+     float totAccX = 0.0f, totAccY = 0.0f;
++    double pot = 0.0;
+ 
+     float thetaInSq = sq(thetaIn);
+     int nInd = 0;
+@@ -363,7 +379,7 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
+             float accelMag = G * node.mass * sq(invDist) * invDist;
+             totAccX += accelMag * rX;
+             totAccY += accelMag * rY;
+-            // if (DO_INFO && potEnergy) *potEnergy += -0.5 * G * node.mass * bodies.mass[bInd] * invDist;
++            if (DO_INFO) pot += -0.5 * G * node.mass * bodies.mass[bInd] * invDist;
+             nInd = node.next;
+ 
+         } else if (node.firstChild == -1) {
+@@ -375,8 +391,7 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
+                 float accelMag = G * bodies.mass[j] * sq(invDist) * invDist;
+                 totAccX += accelMag * dX;
+                 totAccY += accelMag * dY;
+-                // if (DO_INFO && potEnergy)
+-                    // *potEnergy += -0.5 * G * bodies.mass[j] * bodies.mass[bInd] * invDist;
++                if (DO_INFO && j != bInd) pot += -0.5 * G * bodies.mass[j] * bodies.mass[bInd] * invDist;
+             }
+             nInd = node.next;
+         } else {
+@@ -385,6 +400,7 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
+     }
+     axOut[bInd] = totAccX;
+     ayOut[bInd] = totAccY;
++    if (DO_INFO && potEnergy) potEnergy[bInd] = pot;
+ }
+ 
+ 
+@@ -472,6 +488,7 @@ void quadTreeSim::compactArrays(const std::vector<uint8_t>& keep, int totalKeep)
+ 
+     N = totalKeep;
+     bodies.N = totalKeep;
++    neighborsDirty = true;
+ }
+ 
+ 
+@@ -541,6 +558,11 @@ void quadTreeSim::partitionNode(int nInd) {
+ 
+ 
+ void quadTreeSim::reorderBodies() {
++    bool moved = false;
++    #pragma omp parallel for reduction(||:moved)
++    for (int i = 0; i < N; i++) moved = moved || (buildIndices[i] != i);
++    if (moved) neighborsDirty = true;
++
+     auto reorderArray = [&](auto& arr) {
+         using T = typename std::remove_reference_t<decltype(arr)>::value_type;
+         static std::vector<T> tmp;     // ← was thread_local
+diff --git a/src/utils.cpp b/src/utils.cpp
+index 6765e06..a5cd8f2 100644
+--- a/src/utils.cpp
++++ b/src/utils.cpp
+@@ -25,10 +25,10 @@ uniform_real_distribution<double> dist01(0.0, 1.0);
+ 
+ void setRng() {
+     if(SEED == -1) {
+-        mt19937_64 rngBody(random_device{}());
++        rngBody.seed(random_device{}());
+ 
+     } else {
+-        mt19937_64 rngBody(SEED);
++        rngBody.seed(SEED);
+     }
+ }
+ 

@@ -25,10 +25,10 @@ uniform_real_distribution<double> dist01(0.0, 1.0);
 
 void setRng() {
     if(SEED == -1) {
-        mt19937_64 rngBody(random_device{}());
+        rngBody.seed(random_device{}());
 
     } else {
-        mt19937_64 rngBody(SEED);
+        rngBody.seed(SEED);
     }
 }
 
