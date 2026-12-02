@@ -43,6 +43,15 @@ namespace Consts {
     constexpr float NEIGHBOR_SKIN = 0.3f;
     constexpr float DENS_TO_PRESS = 0.006f;
 
+    // artificial viscosity (Monaghan 1992, Balsara 1995)
+    constexpr bool VISC_ON = true;
+    constexpr bool BALSARA_ON = true;
+    constexpr float VISC_ALPHA = 1.0f;
+    constexpr float VISC_BETA = 2.0f;
+    constexpr float VISC_ETA = 0.1f;
+    constexpr float BALSARA_EPS = 1e-4f;
+    constexpr float CFL_VISC = 1.2f;
+
 
     //
     // Engine constants
@@ -51,6 +60,9 @@ namespace Consts {
     constexpr bool HEADLESS = false;
     constexpr int FPS_TARGET = 30;
     constexpr double FRAME_TARGET = 1000.0/FPS_TARGET;
+    constexpr double runTime = runSteps / (double)FPS_TARGET;
+    constexpr double relaxTime = 100.0 / FPS_TARGET;
+    constexpr float CFL = 0.3f;
 
 
     // view

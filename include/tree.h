@@ -11,11 +11,15 @@ class quadTreeSim {
     public:
         quadTreeSim(int N, double mass, double size, double viewW, double viewH);
 
-        bool step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME);
+        bool step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME);
+
+        double computeTimestep(double dtMax);
 
         void findDensity2(int bInd);
 
         void findDensity(int bInd);
+
+        void findVelocityDerivs(int bInd);
 
         void computePressureAccel(int bInd);
 
@@ -78,4 +82,5 @@ class quadTreeSim {
         std::ostringstream diagBuffer;
         std::vector<double> bodyPot;
         bool logEnergy = false;
+        double simTime = 0.0;
 };

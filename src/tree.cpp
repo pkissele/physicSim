@@ -27,10 +27,13 @@
 using namespace Consts;
 using namespace std;
 
+static const float cs = std::sqrt(DENS_TO_PRESS);
 
 
-bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
-    buffer << curStep * dt << endl;
+
+bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
+    double dt = computeTimestep(dtMax);
+    buffer << simTime << endl;
     cout << curStep << endl;
     logEnergy = LOG_ENERGY;
     if (logEnergy) bodyPot.assign(N, 0.0);
@@ -68,8 +71,10 @@ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
     usedNbrs.clear();
     {
         ScopedTimer t("density solve", LOG_TIME);
+        #pragma omp parallel for
         for (int i = 0; i < N; i++) {
             findDensity(i);
+            findVelocityDerivs(i);
         }
     }
     {
@@ -79,7 +84,7 @@ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
         }
     }
 
-    if (curStep > 100) {
+    if (simTime > relaxTime) {
         for(int i = 0; i < instabilities.size(); i++) {
             int starInd = instabilities[i];
             if(usedNbrs.find(starInd) == usedNbrs.end()) {
@@ -112,15 +117,16 @@ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
             momY += bodies.mass[i] * bodies.vy[i];
             totMass += bodies.mass[i];
         }
-        // t, bodies left after culling, K, W, px, py, M
+        // t, bodies left after culling, K, W, px, py, M, dt
         diagBuffer.precision(10);
-        diagBuffer << (curStep + 1) * dt << " " << N << " " << kinEnergy << " " << potEnergy << " "
-                   << momX << " " << momY << " " << totMass << endl;
+        diagBuffer << simTime + dt << " " << N << " " << kinEnergy << " " << potEnergy << " "
+                   << momX << " " << momY << " " << totMass << " " << dt << endl;
     }
     swap(bodies.ax, bodies.axNew);
     swap(bodies.ay, bodies.ayNew);
+    simTime += dt;
 
-    if (curStep == runSteps) {
+    if (simTime >= runTime) {
         string runName = "M" + to_string((int)centMass) + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
         std::ofstream file("output/counter" + runName + ".txt");
         cout << "wrote file" << endl;
@@ -136,10 +142,32 @@ bool quadTreeSim::step(double dt, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
 }
 
 
+double quadTreeSim::computeTimestep(double dtMax) {
+    double dt = dtMax;
+    #pragma omp parallel for reduction(min:dt)
+    for (int i = 0; i < N; i++) {
+        float len = (bodies.diffuse[i] && bodies.h[i] > 0.0f) ? bodies.h[i] : gravEpsilon;
+        float acc = sqrt(sq(bodies.ax[i]) + sq(bodies.ay[i]));
+        float vSig = cs;
+        if (VISC_ON && bodies.diffuse[i]) vSig += CFL_VISC * (VISC_ALPHA * cs + VISC_BETA * bodies.muMax[i]);
+        double dtI = CFL * len / vSig;
+        if (acc > 0.0f) dtI = min(dtI, (double)(CFL * sqrt(len / acc)));
+        dt = min(dt, dtI);
+    }
+    return dt;
+}
+
+
 inline float wendlandC2(float q, float kernelNorm) {
     float t = 1.0f - 0.5f * q;
     float t2 = t * t;
     return kernelNorm * t2 * t2 * (1.0f + 2.0f * q);
+}
+
+
+inline float wendlandC2Grad(float q, float gradNorm) {
+    float t = 1.0f - 0.5f * q;
+    return gradNorm * q * t * t * t;
 }
 
 
@@ -262,16 +290,41 @@ void quadTreeSim::findDensity(int bInd) {
 }
 
 
-void quadTreeSim::computePressureAccel(int bInd) {
-    if (bodies.diffuse[bInd] == 0) return;
-
-    float h2 = tree[bodyToLeaf[bInd]].size * 0.5f;
+void quadTreeSim::findVelocityDerivs(int bInd) {
     float h = bodies.h[bInd];
-    if (h < 1e-8f) return;
+    float rhoI = bodies.dens[bInd];
+    if (bodies.diffuse[bInd] == 0 || h < 1e-8f || rhoI < 1e-8f) { bodies.divV[bInd] = 0.0f; bodies.balsara[bInd] = 1.0f; return; }
 
     float invH = 1.0f / h;
     float searchR2 = sq(2.0f * h);
     float gradNorm = (-35.0f / (4.0f * (float)M_PI)) * invH * invH * invH;
+    float bX = bodies.px[bInd], bY = bodies.py[bInd];
+
+    float divV = 0.0f, curlV = 0.0f;
+    for (int j : neighbors[bInd]) {
+        float dx = bodies.px[j] - bX;
+        float dy = bodies.py[j] - bY;
+        float d2 = sq(dx) + sq(dy);
+        if (d2 >= searchR2 || d2 < 1e-16f) continue;
+
+        float r = sqrt(d2);
+        float w = -bodies.mass[j] / rhoI * wendlandC2Grad(r * invH, gradNorm) / r;
+        float dvx = bodies.vx[j] - bodies.vx[bInd];
+        float dvy = bodies.vy[j] - bodies.vy[bInd];
+        divV += w * (dvx*dx + dvy*dy);
+        curlV += w * (dvx*dy - dvy*dx);
+    }
+    bodies.divV[bInd] = divV;
+    // ~1 in compression, ~0 in shear
+    bodies.balsara[bInd] = abs(divV) / (abs(divV) + abs(curlV) + BALSARA_EPS * cs * invH);
+}
+
+
+void quadTreeSim::computePressureAccel(int bInd) {
+    if (bodies.diffuse[bInd] == 0) return;
+
+    float h = bodies.h[bInd];
+    if (h < 1e-8f) return;
 
     float bX = bodies.px[bInd], bY = bodies.py[bInd];
     float rhoI = bodies.dens[bInd];
@@ -286,35 +339,42 @@ void quadTreeSim::computePressureAccel(int bInd) {
     // float densCritical = 1.1;
     bool passJeans = true;
 
-    float divV = 0.0f;
+    float muMax = 0.0f;
     for (int j : neighbors[bInd]) {
         float dx = bodies.px[j] - bX;
         float dy = bodies.py[j] - bY;
         float d2 = sq(dx) + sq(dy);
 
-        if (d2 >= searchR2 || d2 < 1e-16f) continue;
+        // symmetric h so pair forces are equal and opposite
+        float hBar = 0.5f * (h + bodies.h[j]);
+        if (d2 >= sq(2.0f * hBar) || d2 < 1e-16f) continue;
 
         float rhoJ = bodies.dens[j];
         float Pj = DENS_TO_PRESS * rhoJ;
         float termJ = Pj / sq(rhoJ);
 
         float r = sqrt(d2);
-        float q = r * invH;
-        float t = 1.0f - 0.5f * q;
-
-        float dWdr = gradNorm * q * t * t * t;
+        float invHBar = 1.0f / hBar;
+        float gradNorm = (-35.0f / (4.0f * (float)M_PI)) * invHBar * invHBar * invHBar;
+        float dWdr = wendlandC2Grad(r * invHBar, gradNorm);
         float invR = 1.0f / r;
 
-        float coeff = -bodies.mass[j] * (termI + termJ) * dWdr * invR;
+        // viscosity, approaching pairs only
+        float visc = 0.0f;
+        float vr = (bodies.vx[j] - bodies.vx[bInd]) * dx + (bodies.vy[j] - bodies.vy[bInd]) * dy;
+        if (VISC_ON && vr < 0.0f) {
+            float mu = hBar * vr / (d2 + sq(VISC_ETA * hBar));
+            float fBar = BALSARA_ON ? 0.5f * (bodies.balsara[bInd] + bodies.balsara[j]) : 1.0f;
+            visc = fBar * (-VISC_ALPHA * cs * mu + VISC_BETA * sq(mu)) / (0.5f * (rhoI + rhoJ));
+            muMax = max(muMax, -mu);
+        }
+
+        float coeff = -bodies.mass[j] * (termI + termJ + visc) * dWdr * invR;
         fX += coeff * dx;
         fY += coeff * dy;
-
-        float dvx = bodies.vx[j] - bodies.vx[bInd];
-        float dvy = bodies.vy[j] - bodies.vy[bInd];
-        // (v_j - v_i) · ∇W_ij, with ∇W_ij = (dWdr/r) * (r_ij_vec)
-        divV += -bodies.mass[j] / rhoI * (dvx*dx + dvy*dy) * dWdr * invR;
     }
-    if(rhoI > densCritical && divV < 0) {
+    bodies.muMax[bInd] = muMax;
+    if(rhoI > densCritical && bodies.divV[bInd] < 0) {
     // if(passJeans) {
         instabilities.push_back(bInd);
     }

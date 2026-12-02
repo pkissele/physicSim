@@ -22,6 +22,9 @@ struct Bodies { int N; std::vector<float> mass;
     std::vector<float> densNew;
     std::vector<float> energy;
     std::vector<float> h;
+    std::vector<float> divV;
+    std::vector<float> balsara;
+    std::vector<float> muMax;
 
 
     Bodies(int nVal) : N(nVal){
@@ -43,6 +46,9 @@ struct Bodies { int N; std::vector<float> mass;
         densNew.resize(N, 0.0f);
         energy.resize(N, 0.0f);
         h.resize(N, 0.0f);
+        divV.resize(N, 0.0f);
+        balsara.resize(N, 0.0f);
+        muMax.resize(N, 0.0f);
     }
     //
     // std::vector<std::vector<float>*> arrays() {
@@ -51,7 +57,7 @@ struct Bodies { int N; std::vector<float> mass;
     auto arrays() {
         return std::make_tuple(
             &mass, &size, &px, &py, &vx, &vy, &ax, &ay, &axNew, &ayNew,
-            &diffuse, &press, &dens, &densNew, &energy
+            &diffuse, &press, &dens, &densNew, &energy, &h, &divV, &balsara, &muMax
         );
     }
 };
