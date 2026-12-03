@@ -36,7 +36,8 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
     buffer << simTime << endl;
     cout << curStep << endl;
     logEnergy = LOG_ENERGY;
-    if (logEnergy) bodyPot.assign(N, 0.0);
+    if (logEnergy) bodyPhi.assign(N, 0.0);
+    viscPower = 0.0;
 
     // half-step velocity (kick)
     for (int i = 0; i < N; i++) {
@@ -83,6 +84,7 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
             computePressureAccel(i);
         }
     }
+    viscLoss += viscPower * dt;
 
     if (simTime > relaxTime) {
         for(int i = 0; i < instabilities.size(); i++) {
@@ -108,19 +110,22 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
     }
 
     if (LOG_ENERGY) {
-        double kinEnergy = 0, potEnergy = 0, momX = 0, momY = 0, totMass = 0;
-        #pragma omp parallel for reduction(+:kinEnergy,potEnergy,momX,momY,totMass)
+        double kinEnergy = 0, potEnergy = 0, intEnergy = 0, momX = 0, momY = 0, totMass = 0;
+        #pragma omp parallel for reduction(+:kinEnergy,potEnergy,intEnergy,momX,momY,totMass)
         for (int i = 0; i < N; i++) {
             kinEnergy += 0.5 * bodies.mass[i] * (sq(bodies.vx[i]) + sq(bodies.vy[i]));
-            potEnergy += bodyPot[i];
+            potEnergy += 0.5 * bodies.mass[i] * bodyPhi[i];
+            // isothermal internal energy, c_s^2 ln(rho) per mass
+            if (bodies.diffuse[i] && bodies.dens[i] > 0.0f) intEnergy += bodies.mass[i] * DENS_TO_PRESS * log(bodies.dens[i]);
             momX += bodies.mass[i] * bodies.vx[i];
             momY += bodies.mass[i] * bodies.vy[i];
             totMass += bodies.mass[i];
         }
-        // t, bodies left after culling, K, W, px, py, M, dt
+        // t, bodies left, K, W, px, py, M, dt, accreted mass, U, removed by visc, accretion, star formation
         diagBuffer.precision(10);
         diagBuffer << simTime + dt << " " << N << " " << kinEnergy << " " << potEnergy << " "
-                   << momX << " " << momY << " " << totMass << " " << dt << endl;
+                   << momX << " " << momY << " " << totMass << " " << dt << " " << accretedMass << " "
+                   << intEnergy << " " << viscLoss << " " << accLoss << " " << sfLoss << endl;
     }
     swap(bodies.ax, bodies.axNew);
     swap(bodies.ay, bodies.ayNew);
@@ -173,14 +178,16 @@ inline float wendlandC2Grad(float q, float gradNorm) {
 
 void quadTreeSim::buildNeighborList() {
     neighbors.resize(N);
+    hAtBuild.assign(N, 0.0f);
     #pragma omp parallel for
     for (int i = 0; i < N; i++) {
         neighbors[i].clear();
         if (bodies.diffuse[i] == 0) continue;
 
-        int leafInd = bodyToLeaf[i];
-        float h = tree[leafInd].size * 0.5f;
-        float skinR2 = sq((2.0f + NEIGHBOR_SKIN) * h);
+        // radius from last h, leaf size before the first density pass
+        float h = bodies.h[i] > 0.0f ? bodies.h[i] : tree[bodyToLeaf[i]].size * 0.5f;
+        hAtBuild[i] = h;
+        float skinR2 = sq(2.0f * (1.0f + NEIGHBOR_SKIN) * h);
         float bX = bodies.px[i], bY = bodies.py[i];
 
         int nInd = 0;
@@ -208,12 +215,16 @@ void quadTreeSim::buildNeighborList() {
 
 
 bool quadTreeSim::neighborsNeedRebuild() {
-    float maxD2 = 0.0f;
+    // moved half a skin, or h grew past what the list covers
+    bool rebuild = false;
+    #pragma omp parallel for reduction(||:rebuild)
     for (int i = 0; i < N; i++) {
-        maxD2 = std::max(maxD2, sq(bodies.px[i] - pxAtBuild[i]) + sq(bodies.py[i] - pyAtBuild[i]));
+        float hB = hAtBuild[i];
+        if (hB <= 0.0f) continue;
+        float d2 = sq(bodies.px[i] - pxAtBuild[i]) + sq(bodies.py[i] - pyAtBuild[i]);
+        rebuild = rebuild || d2 > sq(0.5f * NEIGHBOR_SKIN * hB) || bodies.h[i] >= (1.0f + 0.5f * NEIGHBOR_SKIN) * hB * 0.999f;
     }
-    float h0 = tree[bodyToLeaf[0]].size * 0.5f;
-    return maxD2 > sq(NEIGHBOR_SKIN * h0 * 0.5f);
+    return rebuild;
 }
 
 
@@ -251,35 +262,44 @@ void quadTreeSim::findDensity(int bInd) {
     constexpr float eta = 1.4f;
 
     float hLeaf = tree[bodyToLeaf[bInd]].size * 0.5f;
-    float h = hLeaf;
-    float hMax = hLeaf * (1.0f + NEIGHBOR_SKIN * 0.5f);
+    float hMax = hAtBuild[bInd] * (1.0f + NEIGHBOR_SKIN * 0.5f);
+    float hMin = hLeaf * 0.1f;
+    // start from last step's h
+    float h = bodies.h[bInd] > 0.0f ? min(max(bodies.h[bInd], hMin), hMax) : hLeaf;
 
     float bX = bodies.px[bInd], bY = bodies.py[bInd];
-    float density = 0.0f;
+    float density = 0.0f, dRhoDh = 0.0f;
 
     for (int iter = 0; iter < 5; iter++) {
         float invH = 1.0f / h;
         float kernelNorm = (7.0f / (4.0f * (float)M_PI)) * invH * invH;
         float searchR2 = sq(2.0f * h);
         density = 0.0f;
+        dRhoDh = 0.0f;
 
         for (int j : neighbors[bInd]) {
             float dx = bodies.px[j] - bX;
             float dy = bodies.py[j] - bY;
             float d2 = sq(dx) + sq(dy);
-            if (d2 < searchR2) {
+            if (d2 < searchR2 && bodies.diffuse[j]) {
                 float q = std::sqrt(d2) * invH;
                 float t = 1.0f - 0.5f * q;
-                float t2 = t * t;
-                density += bodies.mass[j] * kernelNorm * t2 * t2 * (1.0f + 2.0f * q);
+                float w = wendlandC2(q, kernelNorm);
+                density += bodies.mass[j] * w;
+                // dW/dh = -(2W + q dW/dq) / h in 2D
+                dRhoDh += bodies.mass[j] * (5.0f * kernelNorm * sq(q) * t * t * t - 2.0f * w) * invH;
             }
         }
 
         if (density < 1e-8f) break;
 
-        float hNew = eta * std::sqrt(bodies.mass[bInd] / density);
+        // newton step on rho(h) = m (eta/h)^2, fixed-point step as fallback
+        float target = bodies.mass[bInd] * sq(eta * invH);
+        float slope = dRhoDh + 2.0f * target * invH;
+        float hNew = slope > 0.0f ? h - (density - target) / slope : eta * std::sqrt(bodies.mass[bInd] / density);
+        hNew = min(max(hNew, 0.5f * h), 2.0f * h);
         hNew = min(hNew, hMax);
-        hNew = max(hNew, hLeaf * 0.1f);
+        hNew = max(hNew, hMin);
 
         if (std::abs(hNew - h) < 1e-4f * h) { h = hNew; break; }
         h = hNew;
@@ -287,6 +307,9 @@ void quadTreeSim::findDensity(int bInd) {
 
     bodies.dens[bInd] = density;
     bodies.h[bInd] = h;
+    // grad-h factor, 1 + (h / 2 rho) drho/dh in 2D
+    float omega = density > 1e-8f ? 1.0f + 0.5f * h * dRhoDh / density : 1.0f;
+    bodies.omega[bInd] = omega > 0.0f ? omega : 1.0f;
 }
 
 
@@ -305,7 +328,7 @@ void quadTreeSim::findVelocityDerivs(int bInd) {
         float dx = bodies.px[j] - bX;
         float dy = bodies.py[j] - bY;
         float d2 = sq(dx) + sq(dy);
-        if (d2 >= searchR2 || d2 < 1e-16f) continue;
+        if (d2 >= searchR2 || d2 < 1e-16f || !bodies.diffuse[j]) continue;
 
         float r = sqrt(d2);
         float w = -bodies.mass[j] / rhoI * wendlandC2Grad(r * invH, gradNorm) / r;
@@ -331,7 +354,9 @@ void quadTreeSim::computePressureAccel(int bInd) {
 
     float Pi = DENS_TO_PRESS * rhoI;
 
-    float termI = Pi / sq(rhoI);
+    float termI = Pi / sq(rhoI) / (GRAD_H ? bodies.omega[bInd] : 1.0f);
+    float invH = 1.0f / h;
+    float gradNormI = (-35.0f / (4.0f * (float)M_PI)) * invH * invH * invH;
 
     float fX = 0.0f, fY = 0.0f;
 
@@ -339,24 +364,27 @@ void quadTreeSim::computePressureAccel(int bInd) {
     // float densCritical = 1.1;
     bool passJeans = true;
 
-    float muMax = 0.0f;
+    float muMax = 0.0f, heat = 0.0f;
     for (int j : neighbors[bInd]) {
         float dx = bodies.px[j] - bX;
         float dy = bodies.py[j] - bY;
         float d2 = sq(dx) + sq(dy);
 
-        // symmetric h so pair forces are equal and opposite
-        float hBar = 0.5f * (h + bodies.h[j]);
-        if (d2 >= sq(2.0f * hBar) || d2 < 1e-16f) continue;
+        float hJ = bodies.h[j];
+        if (d2 >= sq(2.0f * max(h, hJ)) || d2 < 1e-16f || !bodies.diffuse[j]) continue;
 
         float rhoJ = bodies.dens[j];
         float Pj = DENS_TO_PRESS * rhoJ;
-        float termJ = Pj / sq(rhoJ);
+        float termJ = Pj / sq(rhoJ) / (GRAD_H ? bodies.omega[j] : 1.0f);
 
+        // each side uses its own h, so pair forces are equal and opposite
         float r = sqrt(d2);
-        float invHBar = 1.0f / hBar;
-        float gradNorm = (-35.0f / (4.0f * (float)M_PI)) * invHBar * invHBar * invHBar;
-        float dWdr = wendlandC2Grad(r * invHBar, gradNorm);
+        float invHJ = 1.0f / hJ;
+        float gradNormJ = (-35.0f / (4.0f * (float)M_PI)) * invHJ * invHJ * invHJ;
+        float dWi = r < 2.0f * h ? wendlandC2Grad(r * invH, gradNormI) : 0.0f;
+        float dWj = r < 2.0f * hJ ? wendlandC2Grad(r * invHJ, gradNormJ) : 0.0f;
+        float dWdr = 0.5f * (dWi + dWj);
+        float hBar = 0.5f * (h + hJ);
         float invR = 1.0f / r;
 
         // viscosity, approaching pairs only
@@ -367,13 +395,15 @@ void quadTreeSim::computePressureAccel(int bInd) {
             float fBar = BALSARA_ON ? 0.5f * (bodies.balsara[bInd] + bodies.balsara[j]) : 1.0f;
             visc = fBar * (-VISC_ALPHA * cs * mu + VISC_BETA * sq(mu)) / (0.5f * (rhoI + rhoJ));
             muMax = max(muMax, -mu);
+            heat += 0.5f * bodies.mass[j] * visc * vr * dWdr * invR;
         }
 
-        float coeff = -bodies.mass[j] * (termI + termJ + visc) * dWdr * invR;
+        float coeff = -bodies.mass[j] * (termI * dWi + termJ * dWj + visc * dWdr) * invR;
         fX += coeff * dx;
         fY += coeff * dy;
     }
     bodies.muMax[bInd] = muMax;
+    viscPower += bodies.mass[bInd] * heat;
     if(rhoI > densCritical && bodies.divV[bInd] < 0) {
     // if(passJeans) {
         instabilities.push_back(bInd);
@@ -385,9 +415,24 @@ void quadTreeSim::computePressureAccel(int bInd) {
     }
 }
 
+// kinetic + potential + internal energy of one body, potential from the last gravity pass
+double quadTreeSim::bodyEnergy(int bInd) {
+    double e = bodies.mass[bInd] * (0.5 * (sq(bodies.vx[bInd]) + sq(bodies.vy[bInd])) + bodyPhi[bInd]);
+    if (bodies.diffuse[bInd] && bodies.dens[bInd] > 0.0f) e += bodies.mass[bInd] * DENS_TO_PRESS * log(bodies.dens[bInd]);
+    return e;
+}
+
+
 void quadTreeSim::formStar(int bInd) {
+    double eBefore = 0.0;
+    if (logEnergy) {
+        eBefore = bodyEnergy(bInd);
+        for (int j : neighbors[bInd]) if (j != bInd) eBefore += bodyEnergy(j);
+    }
+
     float massAccum = 0;
     for (int j : neighbors[bInd]) {
+        if (!bodies.diffuse[j]) continue;
         usedNbrs.insert(j);
         bodies.mass[j] = bodies.mass[j] / 2.0f;
         massAccum += bodies.mass[j];
@@ -396,7 +441,20 @@ void quadTreeSim::formStar(int bInd) {
     bodies.size[bInd] *= 2;
     bodies.mass[bInd] += massAccum;
     bodies.diffuse[bInd] = 0;
+
+    if (logEnergy) {
+        double eAfter = bodyEnergy(bInd);
+        for (int j : neighbors[bInd]) if (j != bInd) eAfter += bodyEnergy(j);
+        sfLoss += eBefore - eAfter;
+    }
     // cout << "Spawned star" << endl;
+}
+
+
+// larger of the pair's softenings keeps forces symmetric
+float quadTreeSim::softSq(int bInd) {
+    if (ADAPTIVE_SOFT && bodies.diffuse[bInd] && bodies.h[bInd] > 0.0f) return sq(SOFT_PER_H * bodies.h[bInd]);
+    return gravEpsilonSq;
 }
 
 
@@ -404,7 +462,7 @@ void quadTreeSim::computeAccelSubtree(int nInd) {
     int cnt = tree[nInd].hi - tree[nInd].lo;
     if (cnt <= ACCEL_TASK_SIZE || tree[nInd].firstChild == -1) {
         for (int i = tree[nInd].lo; i < tree[nInd].hi; i++)
-            computeAccel(i, theta, bodies.axNew, bodies.ayNew, logEnergy, bodyPot.data());
+            computeAccel(i, theta, bodies.axNew, bodies.ayNew, logEnergy, bodyPhi.data());
         return;
     }
     int fc = tree[nInd].firstChild;
@@ -424,6 +482,7 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
     double pot = 0.0;
 
     float thetaInSq = sq(thetaIn);
+    float epsSqI = softSq(bInd);
     int nInd = 0;
     while (nInd != -1) {
         Node node = tree[nInd];
@@ -434,24 +493,24 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
         float s = node.size;
 
         if (sq(s) < thetaInSq * distSq) {
-            float distSqSoft = distSq + gravEpsilonSq;
+            float distSqSoft = distSq + max(epsSqI, node.epsSq);
             float invDist = 1.0f / sqrt(distSqSoft);
             float accelMag = G * node.mass * sq(invDist) * invDist;
             totAccX += accelMag * rX;
             totAccY += accelMag * rY;
-            if (DO_INFO) pot += -0.5 * G * node.mass * bodies.mass[bInd] * invDist;
+            if (DO_INFO) pot += -G * node.mass * invDist;
             nInd = node.next;
 
         } else if (node.firstChild == -1) {
             for (int j = node.lo; j < node.hi; j++) {
                 float dX = bodies.px[j] - bodies.px[bInd];
                 float dY = bodies.py[j] - bodies.py[bInd];
-                float dSq = sq(dX) + sq(dY) + gravEpsilonSq;
+                float dSq = sq(dX) + sq(dY) + max(epsSqI, softSq(j));
                 float invDist = 1.0f / sqrt(dSq);
                 float accelMag = G * bodies.mass[j] * sq(invDist) * invDist;
                 totAccX += accelMag * dX;
                 totAccY += accelMag * dY;
-                if (DO_INFO && j != bInd) pot += -0.5 * G * bodies.mass[j] * bodies.mass[bInd] * invDist;
+                if (DO_INFO && j != bInd) pot += -G * bodies.mass[j] * invDist;
             }
             nInd = node.next;
         } else {
@@ -472,22 +531,49 @@ void quadTreeSim::buildTree() {
     keep.resize(N);
     int totalKeep = 0;
 
-    // mark for culling
+    // central black hole is the heaviest body
+    int bh = 0;
+    for (int i = 1; i < N; i++) if (bodies.mass[i] > bodies.mass[bh]) bh = i;
+    float bhX = bodies.px[bh], bhY = bodies.py[bh];
+    float accR2 = sq(ACCRETION_RAD);
+    float bhM = bodies.mass[bh], bhVx = bodies.vx[bh], bhVy = bodies.vy[bh];
+    double accM = 0.0, accPx = 0.0, accPy = 0.0, accE = 0.0;
+
+    // mark for culling and accretion
     float cx = viewW / 2.0f, cy = viewH / 2.0f;
     float maxR2 = sq(ESCAPE_CULL_RAD * std::min(viewW, viewH));
-    #pragma omp parallel for reduction(min:minX,minY) reduction(max:maxX,maxY) reduction(+:totalKeep)
+    #pragma omp parallel for reduction(min:minX,minY) reduction(max:maxX,maxY) reduction(+:totalKeep,accM,accPx,accPy,accE)
     for (int i = 0; i < N; i++) {
         float px = bodies.px[i], py = bodies.py[i];
         float dx = px - cx, dy = py - cy;
-        bool k = (sq(dx) + sq(dy) < maxR2) || (bodies.mass[i] > 1.0f);
+        bool acc = i != bh && sq(px - bhX) + sq(py - bhY) < accR2;
+        bool k = i == bh || (!acc && sq(dx) + sq(dy) < maxR2);
         keep[i] = k;
         totalKeep += k;
+        if (acc) {
+            accM += bodies.mass[i];
+            accPx += bodies.mass[i] * bodies.vx[i];
+            accPy += bodies.mass[i] * bodies.vy[i];
+            // orbital energy relative to the black hole, lost in the merge
+            float m = bodies.mass[i];
+            float d2 = sq(px - bhX) + sq(py - bhY) + max(softSq(i), softSq(bh));
+            accE += 0.5 * m * bhM / (m + bhM) * (sq(bodies.vx[i] - bhVx) + sq(bodies.vy[i] - bhVy)) - G * bhM * m / sqrt(d2);
+        }
         if (k) {
             minX = min(minX, px);
             maxX = max(maxX, px);
             minY = min(minY, py);
             maxY = max(maxY, py);
         }
+    }
+    // accrete, conserving mass and momentum
+    if (accM > 0.0) {
+        double newM = bodies.mass[bh] + accM;
+        bodies.vx[bh] = (bodies.mass[bh] * bodies.vx[bh] + accPx) / newM;
+        bodies.vy[bh] = (bodies.mass[bh] * bodies.vy[bh] + accPy) / newM;
+        bodies.mass[bh] = newM;
+        accretedMass += accM;
+        accLoss += accE;
     }
     // do culling
     if (totalKeep < N) compactArrays(keep, totalKeep);
@@ -582,14 +668,16 @@ void quadTreeSim::buildSubtree(int nInd) {
 void quadTreeSim::makeLeaf(int nInd) {
     int lo = tree[nInd].lo;
     int hi = tree[nInd].hi;
-    float m = 0, wx = 0, wy = 0;
+    float m = 0, wx = 0, wy = 0, epsSq = 0;
     for (int ii = lo; ii < hi; ii++) {
         int i = buildIndices[ii];
         m += bodies.mass[i];
         wx += bodies.mass[i] * bodies.px[i];
         wy += bodies.mass[i] * bodies.py[i];
+        epsSq = max(epsSq, softSq(i));
     }
     tree[nInd].mass = m;
+    tree[nInd].epsSq = epsSq;
     tree[nInd].comx = m > 0 ? wx / m : 0;
     tree[nInd].comy = m > 0 ? wy / m : 0;
 }
@@ -618,11 +706,6 @@ void quadTreeSim::partitionNode(int nInd) {
 
 
 void quadTreeSim::reorderBodies() {
-    bool moved = false;
-    #pragma omp parallel for reduction(||:moved)
-    for (int i = 0; i < N; i++) moved = moved || (buildIndices[i] != i);
-    if (moved) neighborsDirty = true;
-
     auto reorderArray = [&](auto& arr) {
         using T = typename std::remove_reference_t<decltype(arr)>::value_type;
         static std::vector<T> tmp;     // ← was thread_local
@@ -635,6 +718,25 @@ void quadTreeSim::reorderBodies() {
     std::apply([&](auto*... arrPtrs) {
         (reorderArray(*arrPtrs), ...);
     }, bodies.arrays());
+
+    // carry neighbor lists through the reorder
+    if (!neighborsDirty) {
+        static std::vector<int> oldToNew;
+        static std::vector<std::vector<int>> tmpNbrs;
+        oldToNew.resize(N);
+        tmpNbrs.resize(N);
+        #pragma omp parallel for
+        for (int i = 0; i < N; i++) oldToNew[buildIndices[i]] = i;
+        #pragma omp parallel for
+        for (int i = 0; i < N; i++) {
+            tmpNbrs[i] = std::move(neighbors[buildIndices[i]]);
+            for (int& j : tmpNbrs[i]) j = oldToNew[j];
+        }
+        std::swap(neighbors, tmpNbrs);
+        reorderArray(pxAtBuild);
+        reorderArray(pyAtBuild);
+        reorderArray(hAtBuild);
+    }
 
     std::iota(buildIndices.begin(), buildIndices.end(), 0);
 }
@@ -657,14 +759,16 @@ void quadTreeSim::computeMassDistribution() {
     for (int i = nodeCnt - 1; i >= 0; i--) {
         if (tree[i].firstChild == -1) continue;
 
-        float totMass = 0, weightSumX = 0, weightSumY = 0;
+        float totMass = 0, weightSumX = 0, weightSumY = 0, epsSq = 0;
         for (int c = 0; c < 4; c++) {
             int child = tree[i].firstChild + c;
             totMass += tree[child].mass;
             weightSumX += tree[child].comx * tree[child].mass;
             weightSumY += tree[child].comy * tree[child].mass;
+            epsSq = max(epsSq, tree[child].epsSq);
         }
         tree[i].mass = totMass;
+        tree[i].epsSq = epsSq;
         tree[i].comx = totMass > 0 ? weightSumX / totMass : 0;
         tree[i].comy = totMass > 0 ? weightSumY / totMass : 0;
     }
@@ -713,7 +817,11 @@ quadTreeSim::quadTreeSim(int N_, double mass, double size, double viewW_, double
     //     bodies.diffuse[i] = 0;
     // }
 
-    // Initialize into stable orbit
+    // Initialize into stable orbit, gas softening from its starting h
+    buildTree();
+    buildNeighborList();
+    #pragma omp parallel for
+    for (int i = 0; i < N; i++) findDensity(i);
     buildTree();
     for(int i = 0; i < N; i++) {
         computeAccel(i, init_theta, bodies.ax, bodies.ay, false, nullptr);

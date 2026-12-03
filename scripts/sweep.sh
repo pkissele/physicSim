@@ -7,10 +7,13 @@ SEEDS=(1 2 3 4 5)
 N_BODIES=100000
 EPS=0.5
 STEPS=$((1500 + 100))
-OUT=runs
-mkdir -p "$OUT"
+OUT=runs/${SWEEP_NAME:-sweep}
+mkdir -p "$OUT/output"
 
 git rev-parse HEAD > "$OUT/commit.txt"
+git diff HEAD > "$OUT/uncommitted.patch"
+cp "$CONSTS_FILE" "$OUT/consts.h.bak"
+trap 'cp "$OUT/consts.h.bak" "$CONSTS_FILE"' EXIT
 
 for mass in "${MASSES[@]}"; do
     for seed in "${SEEDS[@]}"; do
@@ -23,7 +26,8 @@ for mass in "${MASSES[@]}"; do
         cp "$CONSTS_FILE" "$OUT/consts_M${mass}_s${seed}_e${EPS}.h"
         cmake --build build
  
-        ./build/runSim --headless
+        # outputs land in $OUT/output
+        (cd "$OUT" && ../../build/runSim --headless > /dev/null)
  
         echo "Done M=$mass seed=$seed"
     done

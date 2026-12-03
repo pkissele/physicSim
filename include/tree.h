@@ -25,6 +25,8 @@ class quadTreeSim {
 
         void formStar(int bInd);
 
+        double bodyEnergy(int bInd);
+
         void buildNeighborList();
 
         bool neighborsNeedRebuild();
@@ -51,6 +53,8 @@ class quadTreeSim {
 
         void computeMassDistribution();
 
+        float softSq(int bInd);
+
 
         Bodies& getBodies() { return bodies; }
 
@@ -73,14 +77,17 @@ class quadTreeSim {
         std::vector<int> bodyToLeaf;
 
         std::vector<std::vector<int>> neighbors;
-        std::vector<float> pxAtBuild, pyAtBuild;
+        std::vector<float> pxAtBuild, pyAtBuild, hAtBuild;
         bool neighborsDirty = true;
         std::vector<int> instabilities;
         std::unordered_set<int> usedNbrs;
 
         std::ostringstream buffer;
         std::ostringstream diagBuffer;
-        std::vector<double> bodyPot;
+        std::vector<double> bodyPhi;
         bool logEnergy = false;
         double simTime = 0.0;
+        double accretedMass = 0.0;
+        // energy removed by viscosity, accretion, star formation
+        double viscPower = 0.0, viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0;
 };

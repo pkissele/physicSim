@@ -5,6 +5,7 @@ struct Node {
     float comy = 0.0f;
     float size = 0.0f;
     float mass = 0.0f;
+    float epsSq = 0.0f;
 
     int next = -1;
     int firstChild = -1;

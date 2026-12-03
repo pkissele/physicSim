@@ -30,8 +30,11 @@ namespace Consts {
 
     constexpr float gravEpsilon = 0.5;
     constexpr float gravEpsilonSq = gravEpsilon*gravEpsilon;
+    constexpr bool ADAPTIVE_SOFT = true; // gas softens with its own h, others with gravEpsilon
+    constexpr float SOFT_PER_H = 1.0f;
 
     constexpr float ESCAPE_CULL_RAD = 8.0f;
+    constexpr float ACCRETION_RAD = 0.3f; // matches initial disk inner edge
 
     constexpr int LEAF_CAPACITY = 32;
     constexpr int BUILD_TASK_SIZE = 4096;
@@ -42,6 +45,7 @@ namespace Consts {
     constexpr float INIT_TEMP = 1;
     constexpr float NEIGHBOR_SKIN = 0.3f;
     constexpr float DENS_TO_PRESS = 0.006f;
+    constexpr bool GRAD_H = true; // grad-h correction to the pressure force
 
     // artificial viscosity (Monaghan 1992, Balsara 1995)
     constexpr bool VISC_ON = true;
