@@ -13,7 +13,9 @@ class quadTreeSim {
 
         bool step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME);
 
-        double computeTimestep(double dtMax);
+        double computeTimestep(int bInd);
+
+        void assignBins(double dtMax, bool first);
 
         void findDensity2(int bInd);
 
@@ -21,17 +23,11 @@ class quadTreeSim {
 
         void findVelocityDerivs(int bInd);
 
-        void computePressureAccel(int bInd);
+        double computePressureAccel(int bInd, std::vector<int>& unstable);
 
         void formStar(int bInd);
 
-        double bodyEnergy(int bInd);
-
         void buildNeighborList();
-
-        bool neighborsNeedRebuild();
-
-        void computeAccelSubtree(int nInd);
 
         void computeAccel(int bInd, float thetaIn, std::vector<float>& axOut, std::vector<float>& ayOut, bool DO_INFO, double* potEnergy);
 
@@ -77,17 +73,19 @@ class quadTreeSim {
         std::vector<int> bodyToLeaf;
 
         std::vector<std::vector<int>> neighbors;
-        std::vector<float> pxAtBuild, pyAtBuild, hAtBuild;
-        bool neighborsDirty = true;
+        std::vector<float> hAtBuild;
+        std::vector<uint8_t> active;
+        std::vector<int> activeList;
         std::vector<int> instabilities;
         std::unordered_set<int> usedNbrs;
 
         std::ostringstream buffer;
         std::ostringstream diagBuffer;
-        std::vector<double> bodyPhi;
         bool logEnergy = false;
         double simTime = 0.0;
+        long long simTick = 0;
+        bool binsReady = false;
         double accretedMass = 0.0;
         // energy removed by viscosity, accretion, star formation
-        double viscPower = 0.0, viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0;
+        double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0;
 };

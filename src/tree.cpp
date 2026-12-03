@@ -31,69 +31,160 @@ static const float cs = std::sqrt(DENS_TO_PRESS);
 
 
 
+static inline long long stepTicks(int bin) { return TICKS_PER_BLOCK >> bin; }
+
+
+// advances one block of dtMax, in substeps where only bodies finishing their own step are updated
 bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
-    double dt = computeTimestep(dtMax);
     buffer << simTime << endl;
     cout << curStep << endl;
     logEnergy = LOG_ENERGY;
-    if (logEnergy) bodyPhi.assign(N, 0.0);
-    viscPower = 0.0;
+    double tick = dtMax / TICKS_PER_BLOCK;
+    long long blockEnd = simTick + TICKS_PER_BLOCK;
+    int deepestBin = 0, substeps = 0;
 
-    // half-step velocity (kick)
-    for (int i = 0; i < N; i++) {
-        bodies.vx[i] += 0.5f * bodies.ax[i] * dt;
-        bodies.vy[i] += 0.5f * bodies.ay[i] * dt;
-    }
-    // full-step position (drift)
-    for (int i = 0; i < N; i++) {
-        bodies.px[i] += bodies.vx[i] * dt;
-        bodies.py[i] += bodies.vy[i] * dt;
-    }
-
-    {
-        ScopedTimer t("build tree", LOG_TIME);
-        buildTree();
+    // first half-step velocity (kick) for every body
+    if (!binsReady) {
+        active.assign(N, 1);
+        activeList.resize(N);
+        iota(activeList.begin(), activeList.end(), 0);
+        assignBins(dtMax, true);
+        binsReady = true;
     }
 
-    if (neighborsDirty || neighborsNeedRebuild()){
-        ScopedTimer t("neighbor build", LOG_TIME);
-        buildNeighborList();
-    }
+    while (simTick < blockEnd) {
+        // next time any body finishes its step
+        long long next = blockEnd;
+        #pragma omp parallel for reduction(min:next)
+        for (int i = 0; i < N; i++) next = min(next, bodies.tStart[i] + stepTicks(bodies.bin[i]));
+        double dt = (next - simTick) * tick;
 
-    {
-        ScopedTimer t("gravity accel step", LOG_TIME);
-        #pragma omp parallel
+        // full-step position (drift), predict density and h of gas not updated this substep
         {
-            #pragma omp single nowait
-            computeAccelSubtree(0);
-        }
-    }
-    instabilities.clear();
-    usedNbrs.clear();
-    {
-        ScopedTimer t("density solve", LOG_TIME);
-        #pragma omp parallel for
-        for (int i = 0; i < N; i++) {
-            findDensity(i);
-            findVelocityDerivs(i);
-        }
-    }
-    {
-        ScopedTimer t("pressure accel step", LOG_TIME);
-        for (int i = 0; i < N; i++) {
-            computePressureAccel(i);
-        }
-    }
-    viscLoss += viscPower * dt;
-
-    if (simTime > relaxTime) {
-        for(int i = 0; i < instabilities.size(); i++) {
-            int starInd = instabilities[i];
-            if(usedNbrs.find(starInd) == usedNbrs.end()) {
-                formStar(starInd);
+            ScopedTimer t("drift", LOG_TIME);
+            #pragma omp parallel for
+            for (int i = 0; i < N; i++) {
+                bodies.px[i] += bodies.vx[i] * dt;
+                bodies.py[i] += bodies.vy[i] * dt;
+                if (bodies.diffuse[i] && bodies.h[i] > 0.0f && bodies.tStart[i] + stepTicks(bodies.bin[i]) != next) {
+                    float f = exp(-bodies.divV[i] * dt);
+                    bodies.dens[i] *= f;
+                    bodies.h[i] /= sqrt(f);
+                }
             }
         }
+        simTick = next;
+        simTime = simTick * tick;
+        substeps++;
+
+        {
+            ScopedTimer t("build tree", LOG_TIME);
+            buildTree();
+        }
+
+        // active bodies finish their step now, velocities of all predicted to now
+        active.resize(N);
+        #pragma omp parallel for
+        for (int i = 0; i < N; i++) {
+            long long len = stepTicks(bodies.bin[i]);
+            active[i] = bodies.tStart[i] + len == simTick;
+            double tMid = (bodies.tStart[i] + 0.5 * len) * tick;
+            bodies.vxPred[i] = bodies.vx[i] + bodies.ax[i] * (simTime - tMid);
+            bodies.vyPred[i] = bodies.vy[i] + bodies.ay[i] * (simTime - tMid);
+        }
+        activeList.clear();
+        for (int i = 0; i < N; i++) if (active[i]) activeList.push_back(i);
+        int nActive = activeList.size();
+
+        {
+            ScopedTimer t("neighbor build", LOG_TIME);
+            buildNeighborList();
+        }
+
+        {
+            ScopedTimer t("gravity accel step", LOG_TIME);
+            #pragma omp parallel for
+            for (int a = 0; a < nActive; a++) computeAccel(activeList[a], theta, bodies.axNew, bodies.ayNew, logEnergy, bodies.phi.data());
+        }
+        instabilities.clear();
+        usedNbrs.clear();
+        {
+            ScopedTimer t("density solve", LOG_TIME);
+            #pragma omp parallel for
+            for (int a = 0; a < nActive; a++) {
+                int i = activeList[a];
+                findDensity(i);
+                findVelocityDerivs(i);
+            }
+        }
+        double viscE = 0.0;
+        {
+            ScopedTimer t("pressure accel step", LOG_TIME);
+            #pragma omp parallel
+            {
+                vector<int> unstable;
+                #pragma omp for reduction(+:viscE) nowait
+                for (int a = 0; a < nActive; a++) {
+                    int i = activeList[a];
+                    viscE += computePressureAccel(i, unstable) * stepTicks(bodies.bin[i]) * tick;
+                }
+                #pragma omp critical
+                instabilities.insert(instabilities.end(), unstable.begin(), unstable.end());
+            }
+            // fixed order keeps star formation deterministic
+            sort(instabilities.begin(), instabilities.end());
+        }
+        viscLoss += viscE;
+
+        if (simTime > relaxTime) {
+            for(int i = 0; i < instabilities.size(); i++) {
+                int starInd = instabilities[i];
+                if(usedNbrs.find(starInd) == usedNbrs.end()) {
+                    formStar(starInd);
+                }
+            }
+        }
+
+        // half-step velocity (kick) closing the active steps
+        #pragma omp parallel for
+        for (int a = 0; a < nActive; a++) {
+            int i = activeList[a];
+            float half = 0.5f * stepTicks(bodies.bin[i]) * tick;
+            bodies.vx[i] += bodies.axNew[i] * half;
+            bodies.vy[i] += bodies.ayNew[i] * half;
+            bodies.ax[i] = bodies.axNew[i];
+            bodies.ay[i] = bodies.ayNew[i];
+        }
+
+        // every body is synchronized at the block end
+        if (LOG_ENERGY && simTick == blockEnd) {
+            double kinEnergy = 0, potEnergy = 0, intEnergy = 0, momX = 0, momY = 0, totMass = 0;
+            #pragma omp parallel for reduction(+:kinEnergy,potEnergy,intEnergy,momX,momY,totMass)
+            for (int i = 0; i < N; i++) {
+                kinEnergy += 0.5 * bodies.mass[i] * (sq(bodies.vx[i]) + sq(bodies.vy[i]));
+                potEnergy += 0.5 * bodies.mass[i] * bodies.phi[i];
+                // isothermal internal energy, c_s^2 ln(rho) per mass
+                if (bodies.diffuse[i] && bodies.dens[i] > 0.0f) intEnergy += bodies.mass[i] * DENS_TO_PRESS * log(bodies.dens[i]);
+                momX += bodies.mass[i] * bodies.vx[i];
+                momY += bodies.mass[i] * bodies.vy[i];
+                totMass += bodies.mass[i];
+            }
+            // t, bodies left, K, W, px, py, M, smallest dt, accreted mass, U, removed by visc, accretion, star formation, substeps
+            diagBuffer.precision(10);
+            diagBuffer << simTime << " " << N << " " << kinEnergy << " " << potEnergy << " "
+                       << momX << " " << momY << " " << totMass << " " << stepTicks(deepestBin) * tick << " " << accretedMass << " "
+                       << intEnergy << " " << viscLoss << " " << accLoss << " " << sfLoss << " " << substeps << endl;
+        }
+
+        // new steps for active bodies, half-step velocity (kick) opening them
+        {
+            ScopedTimer t("assign timesteps", LOG_TIME);
+            assignBins(dtMax, false);
+            #pragma omp parallel for reduction(max:deepestBin)
+            for (int a = 0; a < nActive; a++) deepestBin = max(deepestBin, bodies.bin[activeList[a]]);
+        }
     }
+
     int starCounter = 0;
     for(int i = 0; i < N; i++) {
         if(bodies.diffuse[i] == 0) {
@@ -101,35 +192,6 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
         }
     }
     buffer << starCounter << endl;
-
-
-    // half-step velocity (kick)
-    for (int i = 0; i < N; i++) {
-        bodies.vx[i] += 0.5f * bodies.axNew[i] * dt;
-        bodies.vy[i] += 0.5f * bodies.ayNew[i] * dt;
-    }
-
-    if (LOG_ENERGY) {
-        double kinEnergy = 0, potEnergy = 0, intEnergy = 0, momX = 0, momY = 0, totMass = 0;
-        #pragma omp parallel for reduction(+:kinEnergy,potEnergy,intEnergy,momX,momY,totMass)
-        for (int i = 0; i < N; i++) {
-            kinEnergy += 0.5 * bodies.mass[i] * (sq(bodies.vx[i]) + sq(bodies.vy[i]));
-            potEnergy += 0.5 * bodies.mass[i] * bodyPhi[i];
-            // isothermal internal energy, c_s^2 ln(rho) per mass
-            if (bodies.diffuse[i] && bodies.dens[i] > 0.0f) intEnergy += bodies.mass[i] * DENS_TO_PRESS * log(bodies.dens[i]);
-            momX += bodies.mass[i] * bodies.vx[i];
-            momY += bodies.mass[i] * bodies.vy[i];
-            totMass += bodies.mass[i];
-        }
-        // t, bodies left, K, W, px, py, M, dt, accreted mass, U, removed by visc, accretion, star formation
-        diagBuffer.precision(10);
-        diagBuffer << simTime + dt << " " << N << " " << kinEnergy << " " << potEnergy << " "
-                   << momX << " " << momY << " " << totMass << " " << dt << " " << accretedMass << " "
-                   << intEnergy << " " << viscLoss << " " << accLoss << " " << sfLoss << endl;
-    }
-    swap(bodies.ax, bodies.axNew);
-    swap(bodies.ay, bodies.ayNew);
-    simTime += dt;
 
     if (simTime >= runTime) {
         string runName = "M" + to_string((int)centMass) + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
@@ -147,19 +209,82 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
 }
 
 
-double quadTreeSim::computeTimestep(double dtMax) {
-    double dt = dtMax;
-    #pragma omp parallel for reduction(min:dt)
-    for (int i = 0; i < N; i++) {
-        float len = (bodies.diffuse[i] && bodies.h[i] > 0.0f) ? bodies.h[i] : gravEpsilon;
-        float acc = sqrt(sq(bodies.ax[i]) + sq(bodies.ay[i]));
-        float vSig = cs;
-        if (VISC_ON && bodies.diffuse[i]) vSig += CFL_VISC * (VISC_ALPHA * cs + VISC_BETA * bodies.muMax[i]);
-        double dtI = CFL * len / vSig;
-        if (acc > 0.0f) dtI = min(dtI, (double)(CFL * sqrt(len / acc)));
-        dt = min(dt, dtI);
+double quadTreeSim::computeTimestep(int i) {
+    float len = (bodies.diffuse[i] && bodies.h[i] > 0.0f) ? bodies.h[i] : gravEpsilon;
+    float acc = sqrt(sq(bodies.ax[i]) + sq(bodies.ay[i]));
+    float vSig = cs;
+    if (VISC_ON && bodies.diffuse[i]) vSig += CFL_VISC * (VISC_ALPHA * cs + VISC_BETA * bodies.muMax[i]);
+    double dtI = CFL * len / vSig;
+    if (acc > 0.0f) dtI = min(dtI, (double)(CFL * sqrt(len / acc)));
+    // density may change little over one step, keeps predicted rho and h bounded
+    if (bodies.diffuse[i] && bodies.divV[i] != 0.0f) dtI = min(dtI, (double)(CFL / abs(bodies.divV[i])));
+    return dtI;
+}
+
+
+void quadTreeSim::assignBins(double dtMax, bool first) {
+    static std::vector<int> newBin;
+    newBin.resize(N);
+    #pragma omp parallel for
+    for (int a = 0; a < activeList.size(); a++) {
+        int i = activeList[a];
+        double dtI = computeTimestep(i);
+        int b = dtI >= dtMax ? 0 : min(MAX_TIME_BIN, (int)ceil(log2(dtMax / dtI)));
+        // limiter, no neighbor steps much longer than ours
+        if (!first) for (int j : neighbors[i]) b = max(b, bodies.bin[j] - BIN_LIMIT);
+        // longer steps only one level at a time, and only when aligned
+        if (!first && b < bodies.bin[i]) b = simTick % stepTicks(bodies.bin[i] - 1) == 0 ? bodies.bin[i] - 1 : bodies.bin[i];
+        newBin[i] = b;
     }
-    return dt;
+    double tick = dtMax / TICKS_PER_BLOCK;
+
+    // wake-up, shorten steps of mid-step neighbors that are now too long
+    if (!first) {
+        // wakeBin stays zero outside this block, only touched bodies are visited
+        static std::vector<int> wakeBin, woken;
+        wakeBin.resize(N, 0);
+        woken.clear();
+        #pragma omp parallel
+        {
+            vector<int> mine;
+            #pragma omp for nowait
+            for (int a = 0; a < activeList.size(); a++) {
+                int i = activeList[a];
+                int target = newBin[i] - BIN_LIMIT;
+                for (int j : neighbors[i]) {
+                    if (active[j] || target <= bodies.bin[j]) continue;
+                    mine.push_back(j);
+                    #pragma omp atomic compare
+                    if (wakeBin[j] < target) { wakeBin[j] = target; }
+                }
+            }
+            #pragma omp critical
+            woken.insert(woken.end(), mine.begin(), mine.end());
+        }
+        for (int j : woken) {
+            if (wakeBin[j] == 0) continue;
+            // new end must still lie ahead
+            int b = wakeBin[j];
+            wakeBin[j] = 0;
+            while (bodies.tStart[j] + stepTicks(b) <= simTick) b--;
+            if (b <= bodies.bin[j]) continue;
+            // take back the part of the opening kick past the new end
+            float back = 0.5f * (stepTicks(bodies.bin[j]) - stepTicks(b)) * tick;
+            bodies.vx[j] -= bodies.ax[j] * back;
+            bodies.vy[j] -= bodies.ay[j] * back;
+            bodies.bin[j] = b;
+        }
+    }
+
+    #pragma omp parallel for
+    for (int a = 0; a < activeList.size(); a++) {
+        int i = activeList[a];
+        bodies.bin[i] = newBin[i];
+        bodies.tStart[i] = simTick;
+        float half = 0.5f * stepTicks(newBin[i]) * tick;
+        bodies.vx[i] += bodies.ax[i] * half;
+        bodies.vy[i] += bodies.ay[i] * half;
+    }
 }
 
 
@@ -178,9 +303,10 @@ inline float wendlandC2Grad(float q, float gradNorm) {
 
 void quadTreeSim::buildNeighborList() {
     neighbors.resize(N);
-    hAtBuild.assign(N, 0.0f);
+    hAtBuild.resize(N);
     #pragma omp parallel for
-    for (int i = 0; i < N; i++) {
+    for (int a = 0; a < activeList.size(); a++) {
+        int i = activeList[a];
         neighbors[i].clear();
         if (bodies.diffuse[i] == 0) continue;
 
@@ -207,24 +333,6 @@ void quadTreeSim::buildNeighborList() {
             }
         }
     }
-
-    pxAtBuild.assign(bodies.px.begin(), bodies.px.begin() + N);
-    pyAtBuild.assign(bodies.py.begin(), bodies.py.begin() + N);
-    neighborsDirty = false;
-}
-
-
-bool quadTreeSim::neighborsNeedRebuild() {
-    // moved half a skin, or h grew past what the list covers
-    bool rebuild = false;
-    #pragma omp parallel for reduction(||:rebuild)
-    for (int i = 0; i < N; i++) {
-        float hB = hAtBuild[i];
-        if (hB <= 0.0f) continue;
-        float d2 = sq(bodies.px[i] - pxAtBuild[i]) + sq(bodies.py[i] - pyAtBuild[i]);
-        rebuild = rebuild || d2 > sq(0.5f * NEIGHBOR_SKIN * hB) || bodies.h[i] >= (1.0f + 0.5f * NEIGHBOR_SKIN) * hB * 0.999f;
-    }
-    return rebuild;
 }
 
 
@@ -332,8 +440,8 @@ void quadTreeSim::findVelocityDerivs(int bInd) {
 
         float r = sqrt(d2);
         float w = -bodies.mass[j] / rhoI * wendlandC2Grad(r * invH, gradNorm) / r;
-        float dvx = bodies.vx[j] - bodies.vx[bInd];
-        float dvy = bodies.vy[j] - bodies.vy[bInd];
+        float dvx = bodies.vxPred[j] - bodies.vxPred[bInd];
+        float dvy = bodies.vyPred[j] - bodies.vyPred[bInd];
         divV += w * (dvx*dx + dvy*dy);
         curlV += w * (dvx*dy - dvy*dx);
     }
@@ -343,11 +451,11 @@ void quadTreeSim::findVelocityDerivs(int bInd) {
 }
 
 
-void quadTreeSim::computePressureAccel(int bInd) {
-    if (bodies.diffuse[bInd] == 0) return;
+double quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
+    if (bodies.diffuse[bInd] == 0) return 0.0;
 
     float h = bodies.h[bInd];
-    if (h < 1e-8f) return;
+    if (h < 1e-8f) return 0.0;
 
     float bX = bodies.px[bInd], bY = bodies.py[bInd];
     float rhoI = bodies.dens[bInd];
@@ -389,7 +497,7 @@ void quadTreeSim::computePressureAccel(int bInd) {
 
         // viscosity, approaching pairs only
         float visc = 0.0f;
-        float vr = (bodies.vx[j] - bodies.vx[bInd]) * dx + (bodies.vy[j] - bodies.vy[bInd]) * dy;
+        float vr = (bodies.vxPred[j] - bodies.vxPred[bInd]) * dx + (bodies.vyPred[j] - bodies.vyPred[bInd]) * dy;
         if (VISC_ON && vr < 0.0f) {
             float mu = hBar * vr / (d2 + sq(VISC_ETA * hBar));
             float fBar = BALSARA_ON ? 0.5f * (bodies.balsara[bInd] + bodies.balsara[j]) : 1.0f;
@@ -403,51 +511,76 @@ void quadTreeSim::computePressureAccel(int bInd) {
         fY += coeff * dy;
     }
     bodies.muMax[bInd] = muMax;
-    viscPower += bodies.mass[bInd] * heat;
     if(rhoI > densCritical && bodies.divV[bInd] < 0) {
     // if(passJeans) {
-        instabilities.push_back(bInd);
+        unstable.push_back(bInd);
     }
 
     if (rhoI > 1e-8f) {
         bodies.axNew[bInd] += -fX;
         bodies.ayNew[bInd] += -fY;
     }
+    return bodies.mass[bInd] * heat;
 }
-
-// kinetic + potential + internal energy of one body, potential from the last gravity pass
-double quadTreeSim::bodyEnergy(int bInd) {
-    double e = bodies.mass[bInd] * (0.5 * (sq(bodies.vx[bInd]) + sq(bodies.vy[bInd])) + bodyPhi[bInd]);
-    if (bodies.diffuse[bInd] && bodies.dens[bInd] > 0.0f) e += bodies.mass[bInd] * DENS_TO_PRESS * log(bodies.dens[bInd]);
-    return e;
-}
-
 
 void quadTreeSim::formStar(int bInd) {
-    double eBefore = 0.0;
-    if (logEnergy) {
-        eBefore = bodyEnergy(bInd);
-        for (int j : neighbors[bInd]) if (j != bInd) eBefore += bodyEnergy(j);
-    }
-
-    float massAccum = 0;
+    // neighbors can't form stars this substep, already merged ones have no mass
+    int avail = 0;
     for (int j : neighbors[bInd]) {
-        if (!bodies.diffuse[j]) continue;
         usedNbrs.insert(j);
-        bodies.mass[j] = bodies.mass[j] / 2.0f;
-        massAccum += bodies.mass[j];
+        avail += j != bInd && bodies.diffuse[j] && bodies.mass[j] > 0.0f;
+    }
+    int want = round(SF_ACCRETE_FRAC * avail);
+
+    // uniform sample of whole gas neighbors (selection sampling)
+    static vector<int> merged;
+    merged.assign(1, bInd);
+    for (int j : neighbors[bInd]) {
+        if (want == 0) break;
+        if (j == bInd || !bodies.diffuse[j] || bodies.mass[j] == 0.0f) continue;
+        if (dist01(rngBody) * avail-- >= want) continue;
+        want--;
+        merged.push_back(j);
     }
 
-    bodies.size[bInd] *= 2;
-    bodies.mass[bInd] += massAccum;
-    bodies.diffuse[bInd] = 0;
+    // merge conserving mass, momentum and center of mass, velocities relative to now so mid-step ones stay consistent
+    double m = 0.0, mx = 0.0, my = 0.0, mvx = 0.0, mvy = 0.0;
+    for (int j : merged) {
+        float mj = bodies.mass[j];
+        m += mj;
+        mx += mj * bodies.px[j];
+        my += mj * bodies.py[j];
+        mvx += mj * (bodies.vxPred[j] - bodies.vxPred[bInd]);
+        mvy += mj * (bodies.vyPred[j] - bodies.vyPred[bInd]);
+    }
 
+    // energy lost in the merge: relative motion, binding between merged bodies, internal energy of the gas
     if (logEnergy) {
-        double eAfter = bodyEnergy(bInd);
-        for (int j : neighbors[bInd]) if (j != bInd) eAfter += bodyEnergy(j);
-        sfLoss += eBefore - eAfter;
+        double e = -0.5 * (sq(mvx) + sq(mvy)) / m;
+        for (int a = 0; a < merged.size(); a++) {
+            int i = merged[a];
+            e += 0.5 * bodies.mass[i] * (sq(bodies.vxPred[i] - bodies.vxPred[bInd]) + sq(bodies.vyPred[i] - bodies.vyPred[bInd]));
+            if (bodies.dens[i] > 0.0f) e += bodies.mass[i] * DENS_TO_PRESS * log(bodies.dens[i]);
+            for (int c = a + 1; c < merged.size(); c++) {
+                int j = merged[c];
+                float d2 = sq(bodies.px[i] - bodies.px[j]) + sq(bodies.py[i] - bodies.py[j]) + max(softSq(i), softSq(j));
+                e -= G * bodies.mass[i] * bodies.mass[j] / sqrt(d2);
+            }
+        }
+        sfLoss += e;
     }
-    // cout << "Spawned star" << endl;
+
+    // culled at the next tree build
+    for (int j : merged) if (j != bInd) bodies.mass[j] = 0.0f;
+    bodies.px[bInd] = mx / m;
+    bodies.py[bInd] = my / m;
+    bodies.vx[bInd] += mvx / m;
+    bodies.vy[bInd] += mvy / m;
+    bodies.vxPred[bInd] += mvx / m;
+    bodies.vyPred[bInd] += mvy / m;
+    bodies.size[bInd] *= 2;
+    bodies.mass[bInd] = m;
+    bodies.diffuse[bInd] = 0;
 }
 
 
@@ -455,25 +588,6 @@ void quadTreeSim::formStar(int bInd) {
 float quadTreeSim::softSq(int bInd) {
     if (ADAPTIVE_SOFT && bodies.diffuse[bInd] && bodies.h[bInd] > 0.0f) return sq(SOFT_PER_H * bodies.h[bInd]);
     return gravEpsilonSq;
-}
-
-
-void quadTreeSim::computeAccelSubtree(int nInd) {
-    int cnt = tree[nInd].hi - tree[nInd].lo;
-    if (cnt <= ACCEL_TASK_SIZE || tree[nInd].firstChild == -1) {
-        for (int i = tree[nInd].lo; i < tree[nInd].hi; i++)
-            computeAccel(i, theta, bodies.axNew, bodies.ayNew, logEnergy, bodyPhi.data());
-        return;
-    }
-    int fc = tree[nInd].firstChild;
-    for (int c = 0; c < 4; c++) {
-        int child = fc + c;
-        if (tree[child].hi > tree[child].lo) {
-            #pragma omp task firstprivate(child)
-            computeAccelSubtree(child);
-        }
-    }
-    #pragma omp taskwait
 }
 
 
@@ -533,7 +647,14 @@ void quadTreeSim::buildTree() {
 
     // central black hole is the heaviest body
     int bh = 0;
-    for (int i = 1; i < N; i++) if (bodies.mass[i] > bodies.mass[bh]) bh = i;
+    #pragma omp parallel
+    {
+        int b = 0;
+        #pragma omp for nowait
+        for (int i = 1; i < N; i++) if (bodies.mass[i] > bodies.mass[b]) b = i;
+        #pragma omp critical
+        if (bodies.mass[b] > bodies.mass[bh] || (bodies.mass[b] == bodies.mass[bh] && b < bh)) bh = b;
+    }
     float bhX = bodies.px[bh], bhY = bodies.py[bh];
     float accR2 = sq(ACCRETION_RAD);
     float bhM = bodies.mass[bh], bhVx = bodies.vx[bh], bhVy = bodies.vy[bh];
@@ -547,7 +668,7 @@ void quadTreeSim::buildTree() {
         float px = bodies.px[i], py = bodies.py[i];
         float dx = px - cx, dy = py - cy;
         bool acc = i != bh && sq(px - bhX) + sq(py - bhY) < accR2;
-        bool k = i == bh || (!acc && sq(dx) + sq(dy) < maxR2);
+        bool k = i == bh || (!acc && bodies.mass[i] > 0.0f && sq(dx) + sq(dy) < maxR2);
         keep[i] = k;
         totalKeep += k;
         if (acc) {
@@ -634,7 +755,6 @@ void quadTreeSim::compactArrays(const std::vector<uint8_t>& keep, int totalKeep)
 
     N = totalKeep;
     bodies.N = totalKeep;
-    neighborsDirty = true;
 }
 
 
@@ -719,25 +839,6 @@ void quadTreeSim::reorderBodies() {
         (reorderArray(*arrPtrs), ...);
     }, bodies.arrays());
 
-    // carry neighbor lists through the reorder
-    if (!neighborsDirty) {
-        static std::vector<int> oldToNew;
-        static std::vector<std::vector<int>> tmpNbrs;
-        oldToNew.resize(N);
-        tmpNbrs.resize(N);
-        #pragma omp parallel for
-        for (int i = 0; i < N; i++) oldToNew[buildIndices[i]] = i;
-        #pragma omp parallel for
-        for (int i = 0; i < N; i++) {
-            tmpNbrs[i] = std::move(neighbors[buildIndices[i]]);
-            for (int& j : tmpNbrs[i]) j = oldToNew[j];
-        }
-        std::swap(neighbors, tmpNbrs);
-        reorderArray(pxAtBuild);
-        reorderArray(pyAtBuild);
-        reorderArray(hAtBuild);
-    }
-
     std::iota(buildIndices.begin(), buildIndices.end(), 0);
 }
 
@@ -819,6 +920,9 @@ quadTreeSim::quadTreeSim(int N_, double mass, double size, double viewW_, double
 
     // Initialize into stable orbit, gas softening from its starting h
     buildTree();
+    active.assign(N, 1);
+    activeList.resize(N);
+    iota(activeList.begin(), activeList.end(), 0);
     buildNeighborList();
     #pragma omp parallel for
     for (int i = 0; i < N; i++) findDensity(i);

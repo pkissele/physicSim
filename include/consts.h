@@ -38,7 +38,6 @@ namespace Consts {
 
     constexpr int LEAF_CAPACITY = 32;
     constexpr int BUILD_TASK_SIZE = 4096;
-    constexpr int ACCEL_TASK_SIZE = 2048;
 
     constexpr float MIN_NODE_SIZE = 1e-6f;
 
@@ -46,6 +45,7 @@ namespace Consts {
     constexpr float NEIGHBOR_SKIN = 0.3f;
     constexpr float DENS_TO_PRESS = 0.006f;
     constexpr bool GRAD_H = true; // grad-h correction to the pressure force
+    constexpr float SF_ACCRETE_FRAC = 0.5f; // fraction of gas neighbors merged whole into a new star
 
     // artificial viscosity (Monaghan 1992, Balsara 1995)
     constexpr bool VISC_ON = true;
@@ -65,8 +65,12 @@ namespace Consts {
     constexpr int FPS_TARGET = 30;
     constexpr double FRAME_TARGET = 1000.0/FPS_TARGET;
     constexpr double runTime = runSteps / (double)FPS_TARGET;
-    constexpr double relaxTime = 100.0 / FPS_TARGET;
+    constexpr double relaxTime = 0.0; // resolved collapse starts well before 100 frames
     constexpr float CFL = 0.3f;
+    // block timesteps, each body steps dtMax / 2^bin
+    constexpr int MAX_TIME_BIN = 20;
+    constexpr long long TICKS_PER_BLOCK = 1LL << MAX_TIME_BIN;
+    constexpr int BIN_LIMIT = 2; // neighbors at most 2^BIN_LIMIT apart in step
 
 
     // view
