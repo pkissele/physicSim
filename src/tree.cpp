@@ -412,7 +412,8 @@ void quadTreeSim::findDensity(int bInd) {
         hNew = min(hNew, hMax);
         hNew = max(hNew, hMin);
 
-        if (std::abs(hNew - h) < 1e-4f * h) { h = hNew; break; }
+        // keep the h the density was summed with, so rho, h and omega agree
+        if (std::abs(hNew - h) < 1e-4f * h || iter == 4) break;
         h = hNew;
     }
 
