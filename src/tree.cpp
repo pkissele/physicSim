@@ -79,7 +79,10 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
 
         {
             ScopedTimer t("build tree", LOG_TIME);
-            buildTree();
+            // full rebuild on coarse steps or after bodies were merged, refit otherwise
+            if (treeDirty || simTick % stepTicks(TREE_REBUILD_BIN) == 0) buildTree();
+            else refitTree();
+            treeDirty = false;
         }
 
         // active bodies finish their step now, velocities of all predicted to now
@@ -572,6 +575,7 @@ void quadTreeSim::formStar(int bInd) {
 
     // culled at the next tree build
     for (int j : merged) if (j != bInd) bodies.mass[j] = 0.0f;
+    treeDirty = true;
     bodies.px[bInd] = mx / m;
     bodies.py[bInd] = my / m;
     bodies.vx[bInd] += mvx / m;
@@ -785,16 +789,25 @@ void quadTreeSim::buildSubtree(int nInd) {
 }
 
 
-void quadTreeSim::makeLeaf(int nInd) {
+void quadTreeSim::makeLeaf(int nInd, bool fitBox) {
     int lo = tree[nInd].lo;
     int hi = tree[nInd].hi;
     float m = 0, wx = 0, wy = 0, epsSq = 0;
+    float minX = bodies.px[buildIndices[lo]], maxX = minX, minY = bodies.py[buildIndices[lo]], maxY = minY;
     for (int ii = lo; ii < hi; ii++) {
         int i = buildIndices[ii];
         m += bodies.mass[i];
         wx += bodies.mass[i] * bodies.px[i];
         wy += bodies.mass[i] * bodies.py[i];
         epsSq = max(epsSq, softSq(i));
+        minX = min(minX, bodies.px[i]); maxX = max(maxX, bodies.px[i]);
+        minY = min(minY, bodies.py[i]); maxY = max(maxY, bodies.py[i]);
+    }
+    // tight box on refits, bodies may have drifted out of the built one
+    if (fitBox) {
+        treeCold[nInd].cx = 0.5f * (minX + maxX);
+        treeCold[nInd].cy = 0.5f * (minY + maxY);
+        tree[nInd].size = max(maxX - minX, maxY - minY);
     }
     tree[nInd].mass = m;
     tree[nInd].epsSq = epsSq;
@@ -856,23 +869,41 @@ void quadTreeSim::subdivide(int nInd) {
 }
 
 
-void quadTreeSim::computeMassDistribution() {
+void quadTreeSim::computeMassDistribution(bool fitBox) {
     for (int i = nodeCnt - 1; i >= 0; i--) {
         if (tree[i].firstChild == -1) continue;
 
         float totMass = 0, weightSumX = 0, weightSumY = 0, epsSq = 0;
+        float minX = std::numeric_limits<float>::max(), minY = minX, maxX = std::numeric_limits<float>::lowest(), maxY = maxX;
         for (int c = 0; c < 4; c++) {
             int child = tree[i].firstChild + c;
+            if (tree[child].hi == tree[child].lo) continue;
+            float half = 0.5f * tree[child].size;
+            minX = min(minX, treeCold[child].cx - half); maxX = max(maxX, treeCold[child].cx + half);
+            minY = min(minY, treeCold[child].cy - half); maxY = max(maxY, treeCold[child].cy + half);
             totMass += tree[child].mass;
             weightSumX += tree[child].comx * tree[child].mass;
             weightSumY += tree[child].comy * tree[child].mass;
             epsSq = max(epsSq, tree[child].epsSq);
+        }
+        if (fitBox) {
+            treeCold[i].cx = 0.5f * (minX + maxX);
+            treeCold[i].cy = 0.5f * (minY + maxY);
+            tree[i].size = max(maxX - minX, maxY - minY);
         }
         tree[i].mass = totMass;
         tree[i].epsSq = epsSq;
         tree[i].comx = totMass > 0 ? weightSumX / totMass : 0;
         tree[i].comy = totMass > 0 ? weightSumY / totMass : 0;
     }
+}
+
+
+// same tree, moments and boxes from drifted positions
+void quadTreeSim::refitTree() {
+    #pragma omp parallel for
+    for (int n = 0; n < nodeCnt; n++) if (tree[n].firstChild == -1 && tree[n].hi > tree[n].lo) makeLeaf(n, true);
+    computeMassDistribution(true);
 }
 
 

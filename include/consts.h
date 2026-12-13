@@ -71,6 +71,7 @@ namespace Consts {
     constexpr int MAX_TIME_BIN = 20;
     constexpr long long TICKS_PER_BLOCK = 1LL << MAX_TIME_BIN;
     constexpr int BIN_LIMIT = 2; // neighbors at most 2^BIN_LIMIT apart in step
+    constexpr int TREE_REBUILD_BIN = 2; // full tree rebuild on steps of this bin or coarser, refit between
 
 
     // view

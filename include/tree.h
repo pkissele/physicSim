@@ -41,13 +41,15 @@ class quadTreeSim {
 
         void compactArrays(const std::vector<uint8_t>& keep, int totalKeep);
 
-        void makeLeaf(int nInd);
+        void makeLeaf(int nInd, bool fitBox = false);
 
         void reorderBodies();
 
         void subdivide(int nInd);
 
-        void computeMassDistribution();
+        void computeMassDistribution(bool fitBox = false);
+
+        void refitTree();
 
         float softSq(int bInd);
 
@@ -85,6 +87,7 @@ class quadTreeSim {
         double simTime = 0.0;
         long long simTick = 0;
         bool binsReady = false;
+        bool treeDirty = false;
         double accretedMass = 0.0;
         // energy removed by viscosity, accretion, star formation
         double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0;
