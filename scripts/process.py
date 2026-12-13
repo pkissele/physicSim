@@ -11,21 +11,19 @@ import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 from scipy.optimize import curve_fit
 
-BURN_IN_FRAMES = 100
+BURN_IN_FRAMES = 0  # relaxTime = 0, nothing to skip
 
 DT_PER_FRAME = 0.033
 PLOT_TIME_OFFSET = DT_PER_FRAME * BURN_IN_FRAMES
 
-MODEL_T0 = 2.5
+GAS_MASS = 1.5  # N * mass, sets mu = M_BH / M_gas and SFE = M_star / M_gas
 
-FIT_EXCLUDE_MASSES: set[int] = set()
-
-FNAME_PATTERN = re.compile(r"M(\d+)_s(\d+)")
+FNAME_PATTERN = re.compile(r"M([\d.e+-]+?)_s(\d+)")
 
 
-def read_folder(folder_path: str) -> dict[int, dict[int, list[tuple[float, float]]]]:
-    # Read M<mass>_s<seed>.txt files into {mass: {seed: [(t, n), ...]}}.
-    data: dict[int, dict[int, list[tuple[float, float]]]] = defaultdict(dict)
+def read_folder(folder_path: str) -> dict[float, dict[int, np.ndarray]]:
+    # Read M<mass>_s<seed>.txt files into {mass: {seed: rows of (t, n, M_star)}}.
+    data: dict[float, dict[int, np.ndarray]] = defaultdict(dict)
 
     for entry in os.scandir(folder_path):
         if not entry.is_file():
@@ -34,15 +32,13 @@ def read_folder(folder_path: str) -> dict[int, dict[int, list[tuple[float, float
         if m is None:
             print(f"Skipping unrecognized file: {entry.name}", file=sys.stderr)
             continue
-        mass, seed = int(m.group(1)), int(m.group(2))
+        mass, seed = float(m.group(1)), int(m.group(2))
 
-        with open(entry.path, "r", encoding="utf-8") as f:
-            nums = [float(value) for value in f.read().splitlines()]
-        if len(nums) % 2 != 0:
-            print(f"Warning: odd value count in {entry.name}, dropping last value", file=sys.stderr)
-            nums = nums[:-1]
-
-        data[mass][seed] = list(zip(nums[::2], nums[1::2]))
+        rows = np.loadtxt(entry.path, ndmin=2)
+        if rows.shape[1] != 3:
+            print(f"Skipping {entry.name}: expected t n M_star columns", file=sys.stderr)
+            continue
+        data[mass][seed] = rows
 
     return dict(sorted(data.items()))
 
@@ -52,14 +48,14 @@ def truncate_cmap(cmap, min_val=0.0, max_val=1.0, n=256):
     return LinearSegmentedColormap.from_list(f"trunc({cmap.name},{min_val:.2f},{max_val:.2f})", colors)
 
 
-# Model
-
-def exp_sat(x, a, k):
-    return a * (1 - np.exp(-k * (x - MODEL_T0)))
-
-
-def exp_sat_free_t0(x, a, k, t0):
-    return a * (1 - np.exp(-k * np.maximum(x - t0, 0.0)))
+# SFE(mu) models, compared by AIC and BIC
+MODELS = {
+    "exponential": (lambda mu, a, b: a * np.exp(-b * mu), [0.5, 1.0]),
+    "exp + floor": (lambda mu, a, b, c: c + a * np.exp(-b * mu), [0.4, 1.0, 0.1]),
+    "hyperbolic": (lambda mu, a, b: a / (1 + mu / b), [0.5, 1.0]),
+    "power law": (lambda mu, a, b: a * mu ** -b, [0.3, 0.3]),
+    "area fraction": (lambda mu, a, c: a * (1 - c * mu ** (2 / 3)), [0.5, 0.1]),
+}
 
 
 # Plot style
@@ -81,167 +77,122 @@ mpl.rcParams.update({
 # Main
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else "."
+    gas_mass = float(sys.argv[2]) if len(sys.argv) > 2 else GAS_MASS
     result = read_folder(folder)
 
     if not result:
         sys.exit(f"No M<mass>_s<seed>.txt files found in {folder!r}")
 
-    # Plot 1
+    # Plot 1: SFE vs time
     cmap = truncate_cmap(cm.plasma, 0.10, 0.88)
     fig, ax = plt.subplots(figsize=(9, 5.5))
+    mus_all = [m / gas_mass for m in result]
+    norm = mcolors.LogNorm(vmin=min(mus_all), vmax=max(mus_all))
 
-    masses_all = list(result.keys())
-    norm = mcolors.Normalize(vmin=min(masses_all), vmax=max(masses_all))
-
+    mus, sfe_mean, sfe_err, t1_mean, t1_err = [], [], [], [], []
     for mass, seeds in result.items():
-        color = cmap(norm(mass))
-        series = [np.array(runs[BURN_IN_FRAMES:]) for runs in seeds.values()]
-        lengths = {len(s) for s in series}
-        if len(lengths) != 1:
-            print(f"Warning: mass {mass} has mismatched series lengths {lengths}, "
-                  f"truncating to shortest", file=sys.stderr)
-            n_min = min(lengths)
-            series = [s[:n_min] for s in series]
+        mu = mass / gas_mass
+        series = [s[BURN_IN_FRAMES:] for s in seeds.values()]
+        n_min = min(len(s) for s in series)
+        if len({len(s) for s in series}) != 1:
+            print(f"Warning: mass {mass} has mismatched series lengths, truncating to shortest", file=sys.stderr)
+        series = [s[:n_min] for s in series]
 
         x = series[0][:, 0] - PLOT_TIME_OFFSET
-        ys = np.stack([s[:, 1] for s in series])  # (n_seeds, n_frames)
-
-        y_mean = ys.mean(axis=0)
-        ax.plot(x, y_mean, linewidth=2.5, color=color, alpha=0.9)
-
+        ys = np.stack([s[:, 2] / gas_mass for s in series])
+        color = cmap(norm(mu))
+        ax.plot(x, ys.mean(axis=0), linewidth=2.5, color=color, alpha=0.9)
         if ys.shape[0] > 1:
             ax.fill_between(x, ys.min(axis=0), ys.max(axis=0), color=color, alpha=0.15, linewidth=0)
 
+        # SFE at the final common time, onset at the first star
+        final = ys[:, -1]
+        onset = np.array([s[np.argmax(s[:, 1] > 0), 0] if np.any(s[:, 1] > 0) else np.nan for s in series])
+        n = len(final)
+        mus.append(mu)
+        sfe_mean.append(final.mean())
+        sfe_err.append(final.std(ddof=1) / np.sqrt(n) if n > 1 else np.nan)
+        t1_mean.append(np.nanmean(onset) if np.any(np.isfinite(onset)) else np.nan)
+        t1_err.append(np.nanstd(onset, ddof=1) if np.sum(np.isfinite(onset)) > 1 else np.nan)
+        print(f"mu={mu:8.4f}  seeds={n}  SFE={final.mean():.4f} +/- {sfe_err[-1]:.4f}  "
+              f"t1={t1_mean[-1]:.2f} +/- {t1_err[-1]:.2f}  t_end={x[-1]:.1f}")
+
     sm = cm.ScalarMappable(norm=norm, cmap=cmap)
-    cb = fig.colorbar(sm, ax=ax, label="PBH Mass", pad=0.02)
+    cb = fig.colorbar(sm, ax=ax, label="$\\mu = M_{BH} / M_{gas}$", pad=0.02)
     cb.outline.set_edgecolor("#3a2d6b")
     cb.outline.set_linewidth(1.0)
     cb.ax.yaxis.label.set_color("#1e1a3f")
     cb.ax.tick_params(colors="#3a2d6b")
 
-    ax.set_title("Number of Stars Formed vs Time for Varying PBH Mass")
+    ax.set_title("Star Formation Efficiency vs Time for Varying PBH Mass")
     ax.set_xlabel("Time")
-    ax.set_ylabel("Number of Stars Formed")
+    ax.set_ylabel("SFE  ($M_* / M_{gas}$)")
     ax.spines[["top", "right"]].set_visible(False)
     ax.spines[["left", "bottom"]].set_color("#3a2d6b")
-
     plt.tight_layout()
-    fig.savefig("fig_nums.png", dpi=200)
+    fig.savefig("fig_sfe_time.png", dpi=200)
     plt.show()
 
-    # Per-realization fits
-    masses, lnA_mean, lnA_err, n_seeds_used = [], [], [], []
+    mus, sfe_mean, sfe_err = np.array(mus), np.array(sfe_mean), np.array(sfe_err)
+    t1_mean, t1_err = np.array(t1_mean), np.array(t1_err)
 
-    for mass, seeds in result.items():
-        if mass in FIT_EXCLUDE_MASSES:
+    # seed scatter as errors, floored so single-seed or identical points don't dominate
+    floor = np.nanmedian(sfe_err[sfe_err > 0]) if np.any(sfe_err > 0) else 0.01
+    sig = np.where(np.isfinite(sfe_err) & (sfe_err > 0), sfe_err, floor)
+
+    # Model comparison
+    n_pts = len(mus)
+    fits = {}
+    print(f"\nSFE(mu) model comparison over {n_pts} masses:")
+    for name, (f, p0) in MODELS.items():
+        if len(p0) >= n_pts:
             continue
-
-        lnA_i, sigrel_i = [], []
-
-        for seed, series in seeds.items():
-            arr = np.array(series[BURN_IN_FRAMES:])
-            x, y = arr[:, 0], arr[:, 1]
-
-            try:
-                p0 = [max(y.max(), 1.0), 0.5]
-                popt, pcov = curve_fit(exp_sat, x, y, p0=p0, bounds=([0, 0], [np.inf, np.inf]), maxfev=10000)
-            except RuntimeError as e:
-                print(f"Fit failed for M={mass} seed={seed}: {e}", file=sys.stderr)
-                continue
-
-            a_fit, k_fit = popt
-            perr = np.sqrt(np.diag(pcov))
-
-            if not np.all(np.isfinite(perr)):
-                print(f"Warning: non-finite covariance for M={mass} seed={seed}, "
-                      f"dropping this realization's fit uncertainty", file=sys.stderr)
-                continue
-
-            print(f"M={mass:3d} seed={seed:2d}  A={a_fit:.3f}  k={k_fit:.3f}  "
-                  f"sigma_A={perr[0]:.3f}")
-
-            lnA_i.append(np.log(a_fit))
-            sigrel_i.append(perr[0] / a_fit)  # sigma_lnA = sigma_A / A
-
-        if len(lnA_i) == 0:
-            print(f"No usable fits for mass {mass}, skipping", file=sys.stderr)
+        try:
+            popt, pcov = curve_fit(f, mus, sfe_mean, p0=p0, sigma=sig, absolute_sigma=True, maxfev=40000)
+        except (RuntimeError, ValueError) as e:
+            print(f"  {name:14s} fit failed: {e}", file=sys.stderr)
             continue
+        chi2 = np.sum(((sfe_mean - f(mus, *popt)) / sig) ** 2)
+        k = len(popt)
+        dof = n_pts - k
+        fits[name] = (f, popt, chi2 + 2 * k, chi2 + k * np.log(n_pts))
+        perr = np.sqrt(np.diag(pcov))
+        params = "  ".join(f"{v:.4g}+/-{e:.2g}" for v, e in zip(popt, perr))
+        print(f"  {name:14s} chi2_nu={chi2 / dof if dof > 0 else np.nan:7.3f}  "
+              f"AIC={fits[name][2]:8.2f}  BIC={fits[name][3]:8.2f}  params: {params}")
+    if fits:
+        best = min(fits, key=lambda k: fits[k][2])
+        print(f"Best by AIC: {best}")
 
-        lnA_i = np.array(lnA_i)
-        sigrel_i = np.array(sigrel_i)
-        n = len(lnA_i)
-
-        sem = lnA_i.std(ddof=1) / np.sqrt(n) if n > 1 else 0.0
-        fit_unc = np.sqrt(np.sum(sigrel_i ** 2)) / n
-        combined_err = np.hypot(sem, fit_unc)
-
-        masses.append(mass)
-        lnA_mean.append(lnA_i.mean())
-        lnA_err.append(combined_err if combined_err > 0 else np.nan)
-        n_seeds_used.append(n)
-
-    masses = np.array(masses, dtype=float)
-    lnA_mean = np.array(lnA_mean)
-    lnA_err = np.array(lnA_err)
-    n_seeds_used = np.array(n_seeds_used)
-
-    if np.any(np.isnan(lnA_err)) or np.any(lnA_err == 0):
-        print("Warning: some masses have zero/undefined combined error "
-              "(likely single-seed with a degenerate fit); "
-              "these will be down-weighted using the smallest nonzero error instead.",
-              file=sys.stderr)
-        floor = np.nanmin(lnA_err[lnA_err > 0]) if np.any(lnA_err > 0) else 1.0
-        lnA_err = np.where((lnA_err == 0) | np.isnan(lnA_err), floor, lnA_err)
-
-    # Weighted regression
-    weights = 1.0 / lnA_err
-    (slope, intercept), cov = np.polyfit(masses, lnA_mean, 1, w=weights, cov="unscaled")
-    sigma_slope = np.sqrt(cov[0, 0])
-    sigma_intercept = np.sqrt(cov[1, 1])
-
-    lnA_pred = slope * masses + intercept
-    resid = lnA_mean - lnA_pred
-
-    ss_res = np.sum((resid / lnA_err) ** 2)  # weighted chi-square
-    dof = len(masses) - 2
-    chi2_red = ss_res / dof if dof > 0 else np.nan
-
-    ss_res_unweighted = np.sum(resid ** 2)
-    ss_tot = np.sum((lnA_mean - lnA_mean.mean()) ** 2)
-    r2 = 1 - ss_res_unweighted / ss_tot
-
-    n_total_seeds = int(n_seeds_used.sum())
-    print(f"\nWeighted fit over {len(masses)} masses, {n_total_seeds} total realizations:")
-    print(f"ln(A) = ({slope:.4f} +/- {sigma_slope:.4f}) * M + ({intercept:.3f} +/- {sigma_intercept:.3f})")
-    print(f"R^2 = {r2:.4f}, reduced chi^2 = {chi2_red:.3f}")
-
-    excluded = sorted(set(result.keys()) - set(masses.astype(int)) - FIT_EXCLUDE_MASSES)
-    if FIT_EXCLUDE_MASSES:
-        print(f"Excluded masses (FIT_EXCLUDE_MASSES): {sorted(FIT_EXCLUDE_MASSES)}")
-    if excluded:
-        print(f"Masses present in data but dropped due to fit failures: {excluded}")
-
-    # Plot 2: ln(A) vs mass
+    # Plot 2: SFE vs mu with models
     fig, ax = plt.subplots(figsize=(8, 5))
-
-    m_range = np.linspace(masses.min(), masses.max(), 300)
-    fit_line = slope * m_range + intercept
-
-    fit_label = (f"$\\ln A = ({slope:.4f}\\pm{sigma_slope:.4f})\\,M + ({intercept:.3f}\\pm{sigma_intercept:.3f})$\n"
-                 f"$R^2 = {r2:.3f},\\ \\chi^2_\\nu = {chi2_red:.2f}$")
-    ax.plot(m_range, fit_line, "--", color="#c44fa0", linewidth=1.8, zorder=3, label=fit_label)
-    ax.errorbar(masses, lnA_mean, yerr=lnA_err, fmt="o", color="#6a3fbf", markersize=7,
-                capsize=4, zorder=4, markeredgecolor="#1e1a3f", markeredgewidth=0.6,
-                label="Mean $\\ln(A)$ across realizations")
-
-    ax.set_xlabel("PBH Mass")
-    ax.set_ylabel("$\\ln$(Amplitude  $A$)")
-    ax.set_title("Log Star Formation Amplitude vs PBH Mass", color="#1e1a3f")
-    ax.legend(fontsize=10)
+    mu_range = np.logspace(np.log10(mus.min()), np.log10(mus.max()), 300)
+    colors = ["#c44fa0", "#2f8f9d", "#e08a2e", "#4a6fd1", "#7a7a7a"]
+    for (name, (f, popt, aic, bic)), c in zip(fits.items(), colors):
+        ax.plot(mu_range, f(mu_range, *popt), "--", color=c, linewidth=1.6, label=f"{name} (AIC {aic:.1f})")
+    ax.errorbar(mus, sfe_mean, yerr=sfe_err, fmt="o", color="#6a3fbf", markersize=7, capsize=4, zorder=4,
+                markeredgecolor="#1e1a3f", markeredgewidth=0.6, label="Mean SFE across realizations")
+    ax.set_xscale("log")
+    ax.set_xlabel("$\\mu = M_{BH} / M_{gas}$")
+    ax.set_ylabel("Final SFE")
+    ax.set_title("Star Formation Efficiency vs PBH Mass", color="#1e1a3f")
+    ax.legend(fontsize=9)
     ax.spines[["top", "right"]].set_visible(False)
-
     plt.tight_layout()
-    fig.savefig("fig_linreg.png", dpi=200)
+    fig.savefig("fig_sfe_mu.png", dpi=200)
+    plt.show()
+
+    # Plot 3: onset time vs mu
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.errorbar(mus, t1_mean, yerr=t1_err, fmt="o", color="#6a3fbf", markersize=7, capsize=4,
+                markeredgecolor="#1e1a3f", markeredgewidth=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel("$\\mu = M_{BH} / M_{gas}$")
+    ax.set_ylabel("Onset time $t_1$")
+    ax.set_title("First Star Formation Time vs PBH Mass", color="#1e1a3f")
+    ax.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout()
+    fig.savefig("fig_onset_mu.png", dpi=200)
     plt.show()
 
 

@@ -20,7 +20,7 @@ namespace Consts {
     //
 
     constexpr int N = 100000;
-    constexpr double mass = 0.0005;
+    constexpr double mass = 5e-5;
     constexpr double centMass = 1;
     constexpr double bodySize = 5;
     constexpr int runSteps = 1600;
