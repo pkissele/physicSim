@@ -36,7 +36,7 @@ static inline long long stepTicks(int bin) { return TICKS_PER_BLOCK >> bin; }
 
 // advances one block of dtMax, in substeps where only bodies finishing their own step are updated
 bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME) {
-    buffer << simTime << endl;
+    buffer << simTime << " ";
     cout << curStep << endl;
     logEnergy = LOG_ENERGY;
     double tick = dtMax / TICKS_PER_BLOCK;
@@ -193,16 +193,22 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
         }
     }
 
+    // stars have h, the black hole doesn't
     int starCounter = 0;
+    double starMass = 0.0;
+    #pragma omp parallel for reduction(+:starCounter,starMass)
     for(int i = 0; i < N; i++) {
-        if(bodies.diffuse[i] == 0) {
+        if(bodies.diffuse[i] == 0 && bodies.h[i] > 0.0f) {
             starCounter += 1;
+            starMass += bodies.mass[i];
         }
     }
-    buffer << starCounter << endl;
+    buffer << starCounter << " " << starMass << endl;
 
     if (simTime >= runTime) {
-        string runName = "M" + to_string((int)centMass) + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
+        ostringstream mName;
+        mName << centMass;
+        string runName = "M" + mName.str() + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
         std::ofstream file("output/counter" + runName + ".txt");
         cout << "wrote file" << endl;
         file << buffer.str();
