@@ -146,6 +146,11 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
                     formStar(starInd);
                 }
             }
+            // active sinks accrete, in order so each gas body goes to one star
+            if (STAR_SINK) for (int a = 0; a < nActive; a++) {
+                int i = activeList[a];
+                if (!bodies.diffuse[i] && bodies.h[i] > 0.0f && bodies.mass[i] > 0.0f) accreteStar(i);
+            }
         }
 
         // half-step velocity (kick) closing the active steps
@@ -213,7 +218,7 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
 
 
 double quadTreeSim::computeTimestep(int i) {
-    float len = (bodies.diffuse[i] && bodies.h[i] > 0.0f) ? bodies.h[i] : gravEpsilon;
+    float len = bodies.h[i] > 0.0f ? bodies.h[i] : gravEpsilon;
     float acc = sqrt(sq(bodies.ax[i]) + sq(bodies.ay[i]));
     float vSig = cs;
     if (VISC_ON && bodies.diffuse[i]) vSig += CFL_VISC * (VISC_ALPHA * cs + VISC_BETA * bodies.muMax[i]);
@@ -368,7 +373,8 @@ void quadTreeSim::findDensity2(int bInd) {
 
 
 void quadTreeSim::findDensity(int bInd) {
-    if (bodies.diffuse[bInd] == 0) { bodies.dens[bInd] = 0.0f; bodies.h[bInd] = 0.0f; return; }
+    // stars keep their sink h
+    if (bodies.diffuse[bInd] == 0) { bodies.dens[bInd] = 0.0f; return; }
 
     constexpr float eta = 1.4f;
 
@@ -547,6 +553,51 @@ void quadTreeSim::formStar(int bInd) {
         merged.push_back(j);
     }
 
+    // stars keep a fixed softening, or their formation h as a sink, black hole has none
+    float hStar = STAR_SINK ? max(bodies.h[bInd], STAR_EPS) : STAR_EPS;
+    mergeBodies(bInd, merged);
+    bodies.size[bInd] *= 2;
+    bodies.diffuse[bInd] = 0;
+    bodies.h[bInd] = hStar;
+}
+
+
+// sink accretion of bound gas inside the accretion radius
+void quadTreeSim::accreteStar(int sInd) {
+    static vector<int> merged;
+    merged.assign(1, sInd);
+    float rAcc2 = sq(STAR_ACC_PER_H * bodies.h[sInd]);
+    float sX = bodies.px[sInd], sY = bodies.py[sInd];
+
+    int nInd = 0;
+    while (nInd != -1) {
+        const Node& node = tree[nInd];
+        float halfSize = node.size * 0.5f;
+        float dxN = std::max(0.0f, std::abs(sX - treeCold[nInd].cx) - halfSize);
+        float dyN = std::max(0.0f, std::abs(sY - treeCold[nInd].cy) - halfSize);
+        if (sq(dxN) + sq(dyN) > rAcc2) { nInd = node.next; continue; }
+        if (node.firstChild == -1) {
+            for (int j = node.lo; j < node.hi; j++) {
+                float d2 = sq(bodies.px[j] - sX) + sq(bodies.py[j] - sY);
+                if (!bodies.diffuse[j] || bodies.mass[j] == 0.0f || d2 >= rAcc2) continue;
+                float dx = bodies.px[j] - sX, dy = bodies.py[j] - sY;
+                float dvx = bodies.vxPred[j] - bodies.vxPred[sInd], dvy = bodies.vyPred[j] - bodies.vyPred[sInd];
+                float gm = G * (bodies.mass[sInd] + bodies.mass[j]);
+                if (0.5f * (sq(dvx) + sq(dvy)) >= gm / sqrt(d2 + max(softSq(sInd), softSq(j)))) continue;
+                // infalling, and angular momentum below a circular orbit at the accretion radius
+                if (STAR_ACC_STRICT && (dx * dvx + dy * dvy > 0.0f || sq(dx * dvy - dy * dvx) > gm * sqrt(rAcc2))) continue;
+                merged.push_back(j);
+            }
+            nInd = node.next;
+        } else {
+            nInd = node.firstChild;
+        }
+    }
+    if (merged.size() > 1) mergeBodies(sInd, merged);
+}
+
+
+void quadTreeSim::mergeBodies(int bInd, const std::vector<int>& merged) {
     // merge conserving mass, momentum and center of mass, velocities relative to now so mid-step ones stay consistent
     double m = 0.0, mx = 0.0, my = 0.0, mvx = 0.0, mvy = 0.0;
     for (int j : merged) {
@@ -583,15 +634,14 @@ void quadTreeSim::formStar(int bInd) {
     bodies.vy[bInd] += mvy / m;
     bodies.vxPred[bInd] += mvx / m;
     bodies.vyPred[bInd] += mvy / m;
-    bodies.size[bInd] *= 2;
     bodies.mass[bInd] = m;
-    bodies.diffuse[bInd] = 0;
 }
 
 
 // larger of the pair's softenings keeps forces symmetric
 float quadTreeSim::softSq(int bInd) {
-    if (ADAPTIVE_SOFT && bodies.diffuse[bInd] && bodies.h[bInd] > 0.0f) return sq(SOFT_PER_H * bodies.h[bInd]);
+    // gas and sink stars soften with h, black hole with gravEpsilon
+    if (ADAPTIVE_SOFT && bodies.h[bInd] > 0.0f) return sq(SOFT_PER_H * bodies.h[bInd]);
     return gravEpsilonSq;
 }
 

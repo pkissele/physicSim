@@ -27,6 +27,10 @@ class quadTreeSim {
 
         void formStar(int bInd);
 
+        void accreteStar(int sInd);
+
+        void mergeBodies(int bInd, const std::vector<int>& merged);
+
         void buildNeighborList();
 
         void computeAccel(int bInd, float thetaIn, std::vector<float>& axOut, std::vector<float>& ayOut, bool DO_INFO, double* potEnergy);

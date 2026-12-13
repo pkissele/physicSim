@@ -46,6 +46,11 @@ namespace Consts {
     constexpr float DENS_TO_PRESS = 0.006f;
     constexpr bool GRAD_H = true; // grad-h correction to the pressure force
     constexpr float SF_ACCRETE_FRAC = 0.5f; // fraction of gas neighbors merged whole into a new star
+    // stars soften with STAR_EPS, as sinks (Bate et al. 1995) with their formation h floored at it and accrete bound gas within STAR_ACC_PER_H * h
+    constexpr float STAR_EPS = 0.02f;
+    constexpr bool STAR_SINK = false;
+    constexpr float STAR_ACC_PER_H = 2.0f;
+    constexpr bool STAR_ACC_STRICT = true; // also require infall and too little angular momentum to orbit outside the sink
 
     // artificial viscosity (Monaghan 1992, Balsara 1995)
     constexpr bool VISC_ON = true;
