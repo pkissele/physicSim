@@ -23,7 +23,7 @@ class quadTreeSim {
 
         void findVelocityDerivs(int bInd);
 
-        double computePressureAccel(int bInd, std::vector<int>& unstable);
+        void computePressureAccel(int bInd, std::vector<int>& unstable);
 
         void formStar(int bInd);
 

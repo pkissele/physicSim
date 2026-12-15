@@ -14,6 +14,8 @@ struct Bodies { int N; std::vector<float> mass;
     std::vector<float> ay;
     std::vector<float> axNew;
     std::vector<float> ayNew;
+    std::vector<float> axVisc;
+    std::vector<float> ayVisc;
 
 
     std::vector<uint8_t> diffuse; 
@@ -45,6 +47,8 @@ struct Bodies { int N; std::vector<float> mass;
         ay.resize(N, 0.0f);
         axNew.resize(N, 0.0f);
         ayNew.resize(N, 0.0f);
+        axVisc.resize(N, 0.0f);
+        ayVisc.resize(N, 0.0f);
 
         diffuse.resize(N, 0);
         press.resize(N, 0.0f);
@@ -68,7 +72,7 @@ struct Bodies { int N; std::vector<float> mass;
     // }
     auto arrays() {
         return std::make_tuple(
-            &mass, &size, &px, &py, &vx, &vy, &ax, &ay, &axNew, &ayNew,
+            &mass, &size, &px, &py, &vx, &vy, &ax, &ay, &axNew, &ayNew, &axVisc, &ayVisc,
             &diffuse, &press, &dens, &densNew, &energy, &h, &divV, &balsara, &muMax, &omega, &bin, &tStart, &phi
         );
     }

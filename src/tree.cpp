@@ -120,24 +120,19 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
                 findVelocityDerivs(i);
             }
         }
-        double viscE = 0.0;
         {
             ScopedTimer t("pressure accel step", LOG_TIME);
             #pragma omp parallel
             {
                 vector<int> unstable;
-                #pragma omp for reduction(+:viscE) nowait
-                for (int a = 0; a < nActive; a++) {
-                    int i = activeList[a];
-                    viscE += computePressureAccel(i, unstable) * stepTicks(bodies.bin[i]) * tick;
-                }
+                #pragma omp for nowait
+                for (int a = 0; a < nActive; a++) computePressureAccel(activeList[a], unstable);
                 #pragma omp critical
                 instabilities.insert(instabilities.end(), unstable.begin(), unstable.end());
             }
             // fixed order keeps star formation deterministic
             sort(instabilities.begin(), instabilities.end());
         }
-        viscLoss += viscE;
 
         if (simTime > relaxTime) {
             for(int i = 0; i < instabilities.size(); i++) {
@@ -153,16 +148,19 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
             }
         }
 
-        // half-step velocity (kick) closing the active steps
-        #pragma omp parallel for
+        // half-step velocity (kick) closing the active steps, viscous work booked from the kick itself
+        double viscE = 0.0;
+        #pragma omp parallel for reduction(+:viscE)
         for (int a = 0; a < nActive; a++) {
             int i = activeList[a];
             float half = 0.5f * stepTicks(bodies.bin[i]) * tick;
+            viscE -= bodies.mass[i] * half * ((bodies.vx[i] + 0.5f * bodies.axNew[i] * half) * bodies.axVisc[i] + (bodies.vy[i] + 0.5f * bodies.ayNew[i] * half) * bodies.ayVisc[i]);
             bodies.vx[i] += bodies.axNew[i] * half;
             bodies.vy[i] += bodies.ayNew[i] * half;
             bodies.ax[i] = bodies.axNew[i];
             bodies.ay[i] = bodies.ayNew[i];
         }
+        viscLoss += viscE;
 
         // every body is synchronized at the block end
         if (LOG_ENERGY && simTick == blockEnd) {
@@ -284,21 +282,25 @@ void quadTreeSim::assignBins(double dtMax, bool first) {
             if (b <= bodies.bin[j]) continue;
             // take back the part of the opening kick past the new end
             float back = 0.5f * (stepTicks(bodies.bin[j]) - stepTicks(b)) * tick;
+            viscLoss += bodies.mass[j] * back * ((bodies.vx[j] - 0.5f * bodies.ax[j] * back) * bodies.axVisc[j] + (bodies.vy[j] - 0.5f * bodies.ay[j] * back) * bodies.ayVisc[j]);
             bodies.vx[j] -= bodies.ax[j] * back;
             bodies.vy[j] -= bodies.ay[j] * back;
             bodies.bin[j] = b;
         }
     }
 
-    #pragma omp parallel for
+    double viscE = 0.0;
+    #pragma omp parallel for reduction(+:viscE)
     for (int a = 0; a < activeList.size(); a++) {
         int i = activeList[a];
         bodies.bin[i] = newBin[i];
         bodies.tStart[i] = simTick;
         float half = 0.5f * stepTicks(newBin[i]) * tick;
+        viscE -= bodies.mass[i] * half * ((bodies.vx[i] + 0.5f * bodies.ax[i] * half) * bodies.axVisc[i] + (bodies.vy[i] + 0.5f * bodies.ay[i] * half) * bodies.ayVisc[i]);
         bodies.vx[i] += bodies.ax[i] * half;
         bodies.vy[i] += bodies.ay[i] * half;
     }
+    viscLoss += viscE;
 }
 
 
@@ -470,11 +472,12 @@ void quadTreeSim::findVelocityDerivs(int bInd) {
 }
 
 
-double quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
-    if (bodies.diffuse[bInd] == 0) return 0.0;
+void quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
+    bodies.axVisc[bInd] = bodies.ayVisc[bInd] = 0.0f;
+    if (bodies.diffuse[bInd] == 0) return;
 
     float h = bodies.h[bInd];
-    if (h < 1e-8f) return 0.0;
+    if (h < 1e-8f) return;
 
     float bX = bodies.px[bInd], bY = bodies.py[bInd];
     float rhoI = bodies.dens[bInd];
@@ -491,7 +494,7 @@ double quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
     // float densCritical = 1.1;
     bool passJeans = true;
 
-    float muMax = 0.0f, heat = 0.0f;
+    float muMax = 0.0f, vfX = 0.0f, vfY = 0.0f;
     for (int j : neighbors[bInd]) {
         float dx = bodies.px[j] - bX;
         float dy = bodies.py[j] - bY;
@@ -522,12 +525,13 @@ double quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
             float fBar = BALSARA_ON ? 0.5f * (bodies.balsara[bInd] + bodies.balsara[j]) : 1.0f;
             visc = fBar * (-VISC_ALPHA * cs * mu + VISC_BETA * sq(mu)) / (0.5f * (rhoI + rhoJ));
             muMax = max(muMax, -mu);
-            heat += 0.5f * bodies.mass[j] * visc * vr * dWdr * invR;
         }
 
         float coeff = -bodies.mass[j] * (termI * dWi + termJ * dWj + visc * dWdr) * invR;
         fX += coeff * dx;
         fY += coeff * dy;
+        vfX += bodies.mass[j] * visc * dWdr * invR * dx;
+        vfY += bodies.mass[j] * visc * dWdr * invR * dy;
     }
     bodies.muMax[bInd] = muMax;
     if(rhoI > densCritical && bodies.divV[bInd] < 0) {
@@ -538,8 +542,9 @@ double quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
     if (rhoI > 1e-8f) {
         bodies.axNew[bInd] += -fX;
         bodies.ayNew[bInd] += -fY;
+        bodies.axVisc[bInd] = vfX;
+        bodies.ayVisc[bInd] = vfY;
     }
-    return bodies.mass[bInd] * heat;
 }
 
 void quadTreeSim::formStar(int bInd) {
