@@ -329,6 +329,7 @@ void quadTreeSim::buildNeighborList() {
         hAtBuild[i] = h;
         float skinR2 = sq(2.0f * (1.0f + NEIGHBOR_SKIN) * h);
         float bX = bodies.px[i], bY = bodies.py[i];
+        // pairs interact within 2 max(h_i, h_j), so also gather bodies whose own h reaches us
 
         int nInd = 0;
         while (nInd != -1) {
@@ -336,11 +337,13 @@ void quadTreeSim::buildNeighborList() {
             float halfSize = node.size * 0.5f;
             float dxN = std::max(0.0f, std::abs(bX - treeCold[nInd].cx) - halfSize);
             float dyN = std::max(0.0f, std::abs(bY - treeCold[nInd].cy) - halfSize);
-            if (sq(dxN) + sq(dyN) > skinR2) { nInd = node.next; continue; }
+            if (sq(dxN) + sq(dyN) > max(skinR2, sq(2.0f * (1.0f + NEIGHBOR_SKIN) * treeCold[nInd].hMax))) { nInd = node.next; continue; }
             if (node.firstChild == -1) {
-                for (int j = node.lo; j < node.hi; j++)
-                    if (bodies.diffuse[j] && sq(bodies.px[j]-bX) + sq(bodies.py[j]-bY) < skinR2)
+                for (int j = node.lo; j < node.hi; j++) {
+                    float d2 = sq(bodies.px[j]-bX) + sq(bodies.py[j]-bY);
+                    if (bodies.diffuse[j] && (d2 < skinR2 || d2 < sq(2.0f * (1.0f + NEIGHBOR_SKIN) * bodies.h[j])))
                         neighbors[i].push_back(j);
+                }
                 nInd = node.next;
             } else {
                 nInd = node.firstChild;
@@ -849,7 +852,7 @@ void quadTreeSim::buildSubtree(int nInd) {
 void quadTreeSim::makeLeaf(int nInd, bool fitBox) {
     int lo = tree[nInd].lo;
     int hi = tree[nInd].hi;
-    float m = 0, wx = 0, wy = 0, epsSq = 0;
+    float m = 0, wx = 0, wy = 0, epsSq = 0, hMax = 0;
     float minX = bodies.px[buildIndices[lo]], maxX = minX, minY = bodies.py[buildIndices[lo]], maxY = minY;
     for (int ii = lo; ii < hi; ii++) {
         int i = buildIndices[ii];
@@ -857,6 +860,7 @@ void quadTreeSim::makeLeaf(int nInd, bool fitBox) {
         wx += bodies.mass[i] * bodies.px[i];
         wy += bodies.mass[i] * bodies.py[i];
         epsSq = max(epsSq, softSq(i));
+        if (bodies.diffuse[i]) hMax = max(hMax, bodies.h[i]);
         minX = min(minX, bodies.px[i]); maxX = max(maxX, bodies.px[i]);
         minY = min(minY, bodies.py[i]); maxY = max(maxY, bodies.py[i]);
     }
@@ -868,6 +872,7 @@ void quadTreeSim::makeLeaf(int nInd, bool fitBox) {
     }
     tree[nInd].mass = m;
     tree[nInd].epsSq = epsSq;
+    treeCold[nInd].hMax = hMax;
     tree[nInd].comx = m > 0 ? wx / m : 0;
     tree[nInd].comy = m > 0 ? wy / m : 0;
 }
@@ -930,7 +935,7 @@ void quadTreeSim::computeMassDistribution(bool fitBox) {
     for (int i = nodeCnt - 1; i >= 0; i--) {
         if (tree[i].firstChild == -1) continue;
 
-        float totMass = 0, weightSumX = 0, weightSumY = 0, epsSq = 0;
+        float totMass = 0, weightSumX = 0, weightSumY = 0, epsSq = 0, hMax = 0;
         float minX = std::numeric_limits<float>::max(), minY = minX, maxX = std::numeric_limits<float>::lowest(), maxY = maxX;
         for (int c = 0; c < 4; c++) {
             int child = tree[i].firstChild + c;
@@ -942,6 +947,7 @@ void quadTreeSim::computeMassDistribution(bool fitBox) {
             weightSumX += tree[child].comx * tree[child].mass;
             weightSumY += tree[child].comy * tree[child].mass;
             epsSq = max(epsSq, tree[child].epsSq);
+            hMax = max(hMax, treeCold[child].hMax);
         }
         if (fitBox) {
             treeCold[i].cx = 0.5f * (minX + maxX);
@@ -950,6 +956,7 @@ void quadTreeSim::computeMassDistribution(bool fitBox) {
         }
         tree[i].mass = totMass;
         tree[i].epsSq = epsSq;
+        treeCold[i].hMax = hMax;
         tree[i].comx = totMass > 0 ? weightSumX / totMass : 0;
         tree[i].comy = totMass > 0 ? weightSumY / totMass : 0;
     }

@@ -17,4 +17,5 @@ struct Node {
 struct NodeCold {
     float cx = 0.0f;
     float cy = 0.0f;
+    float hMax = 0.0f; // largest gas h below, for symmetric neighbor search
 };
