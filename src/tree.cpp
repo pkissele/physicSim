@@ -548,9 +548,12 @@ void quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
 }
 
 void quadTreeSim::formStar(int bInd) {
-    // neighbors can't form stars this substep, already merged ones have no mass
+    // neighbors inside our own kernel can't form stars this substep, already merged ones have no mass
+    float r2 = sq(2.0f * bodies.h[bInd]);
+    auto inKernel = [&](int j) { return sq(bodies.px[j] - bodies.px[bInd]) + sq(bodies.py[j] - bodies.py[bInd]) < r2; };
     int avail = 0;
     for (int j : neighbors[bInd]) {
+        if (!inKernel(j)) continue;
         usedNbrs.insert(j);
         avail += j != bInd && bodies.diffuse[j] && bodies.mass[j] > 0.0f;
     }
@@ -561,7 +564,7 @@ void quadTreeSim::formStar(int bInd) {
     merged.assign(1, bInd);
     for (int j : neighbors[bInd]) {
         if (want == 0) break;
-        if (j == bInd || !bodies.diffuse[j] || bodies.mass[j] == 0.0f) continue;
+        if (j == bInd || !bodies.diffuse[j] || bodies.mass[j] == 0.0f || !inKernel(j)) continue;
         if (dist01(rngBody) * avail-- >= want) continue;
         want--;
         merged.push_back(j);
