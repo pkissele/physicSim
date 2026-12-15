@@ -175,11 +175,11 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
                 momY += bodies.mass[i] * bodies.vy[i];
                 totMass += bodies.mass[i];
             }
-            // t, bodies left, K, W, px, py, M, smallest dt, accreted mass, U, removed by visc, accretion, star formation, substeps
+            // t, bodies left, K, W, px, py, M, smallest dt, accreted mass, U, removed by visc, accretion, star formation, substeps, adaptive softening
             diagBuffer.precision(10);
             diagBuffer << simTime << " " << N << " " << kinEnergy << " " << potEnergy << " "
                        << momX << " " << momY << " " << totMass << " " << stepTicks(deepestBin) * tick << " " << accretedMass << " "
-                       << intEnergy << " " << viscLoss << " " << accLoss << " " << sfLoss << " " << substeps << endl;
+                       << intEnergy << " " << viscLoss << " " << accLoss << " " << sfLoss << " " << substeps << " " << softLoss << endl;
         }
 
         // new steps for active bodies, half-step velocity (kick) opening them
@@ -434,6 +434,22 @@ void quadTreeSim::findDensity(int bInd) {
         h = hNew;
     }
 
+    // softening follows h, book the binding change since the last solve (Price & Monaghan 2007 leave it out of the force)
+    float hOld = bodies.hBooked[bInd];
+    if (logEnergy && hOld > 0.0f && h != hOld) {
+        double dw = 0.0;
+        for (int j : neighbors[bInd]) {
+            if (j == bInd || bodies.mass[j] == 0.0f) continue;
+            float epsJ = std::sqrt(softSq(j));
+            float a0 = max(SOFT_PER_H * hOld, epsJ), a1 = max(SOFT_PER_H * h, epsJ);
+            if (a0 == a1) continue;
+            float d2 = sq(bodies.px[j] - bX) + sq(bodies.py[j] - bY);
+            dw -= G * bodies.mass[bInd] * bodies.mass[j] * (1.0 / std::sqrt(d2 + sq(a1)) - 1.0 / std::sqrt(d2 + sq(a0)));
+        }
+        #pragma omp atomic
+        softLoss -= dw;
+    }
+    bodies.hBooked[bInd] = h;
     bodies.dens[bInd] = density;
     bodies.h[bInd] = h;
     // grad-h factor, 1 + (h / 2 rho) drho/dh in 2D
@@ -572,10 +588,13 @@ void quadTreeSim::formStar(int bInd) {
 
     // stars keep a fixed softening, or their formation h as a sink, black hole has none
     float hStar = STAR_SINK ? max(bodies.h[bInd], STAR_EPS) : STAR_EPS;
+    // binding to the bodies around changes with the new position and softening
+    double bindBefore = logEnergy ? localBinding(merged) : 0.0;
     mergeBodies(bInd, merged);
     bodies.size[bInd] *= 2;
     bodies.diffuse[bInd] = 0;
     bodies.h[bInd] = hStar;
+    if (logEnergy) sfLoss += bindBefore - localBinding(merged);
 }
 
 
@@ -610,7 +629,43 @@ void quadTreeSim::accreteStar(int sInd) {
             nInd = node.firstChild;
         }
     }
-    if (merged.size() > 1) mergeBodies(sInd, merged);
+    if (merged.size() > 1) {
+        double bindBefore = logEnergy ? localBinding(merged) : 0.0;
+        mergeBodies(sInd, merged);
+        if (logEnergy) sfLoss += bindBefore - localBinding(merged);
+    }
+}
+
+
+// binding of a merging group to the bodies around it, merged-away bodies have no mass
+double quadTreeSim::localBinding(const std::vector<int>& group) {
+    float gX = bodies.px[group[0]], gY = bodies.py[group[0]];
+    float r2 = sq(SOFT_BOOK_RAD);
+    double w = 0.0;
+
+    int nInd = 0;
+    while (nInd != -1) {
+        const Node& node = tree[nInd];
+        float halfSize = node.size * 0.5f;
+        float dxN = std::max(0.0f, std::abs(gX - treeCold[nInd].cx) - halfSize);
+        float dyN = std::max(0.0f, std::abs(gY - treeCold[nInd].cy) - halfSize);
+        if (sq(dxN) + sq(dyN) > r2) { nInd = node.next; continue; }
+        if (node.firstChild == -1) {
+            for (int k = node.lo; k < node.hi; k++) {
+                if (bodies.mass[k] == 0.0f || sq(bodies.px[k] - gX) + sq(bodies.py[k] - gY) >= r2) continue;
+                if (std::find(group.begin(), group.end(), k) != group.end()) continue;
+                for (int i : group) {
+                    if (bodies.mass[i] == 0.0f) continue;
+                    float d2 = sq(bodies.px[i] - bodies.px[k]) + sq(bodies.py[i] - bodies.py[k]) + max(softSq(i), softSq(k));
+                    w -= G * bodies.mass[i] * bodies.mass[k] / sqrt(d2);
+                }
+            }
+            nInd = node.next;
+        } else {
+            nInd = node.firstChild;
+        }
+    }
+    return w;
 }
 
 

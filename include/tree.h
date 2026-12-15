@@ -30,6 +30,7 @@ class quadTreeSim {
         void accreteStar(int sInd);
 
         void mergeBodies(int bInd, const std::vector<int>& merged);
+        double localBinding(const std::vector<int>& group);
 
         void buildNeighborList();
 
@@ -93,6 +94,6 @@ class quadTreeSim {
         bool binsReady = false;
         bool treeDirty = false;
         double accretedMass = 0.0;
-        // energy removed by viscosity, accretion, star formation
-        double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0;
+        // energy removed by viscosity, accretion, star formation, adaptive softening
+        double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0, softLoss = 0.0;
 };

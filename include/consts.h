@@ -50,6 +50,7 @@ namespace Consts {
     constexpr float STAR_EPS = 0.05f;
     constexpr bool STAR_SINK = false;
     constexpr float STAR_ACC_PER_H = 2.0f;
+    constexpr float SOFT_BOOK_RAD = 0.5f; // binding changed by a merge is booked out to this distance
     constexpr bool STAR_ACC_STRICT = true; // also require infall and too little angular momentum to orbit outside the sink
 
     // artificial viscosity (Monaghan 1992, Balsara 1995)
