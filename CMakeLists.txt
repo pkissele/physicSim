@@ -59,6 +59,7 @@ target_link_libraries(runSim
     glad
 
     PNG::PNG
+    ${CMAKE_DL_LIBS}
 )
 
 # Optimization flags

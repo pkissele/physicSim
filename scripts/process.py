@@ -55,6 +55,8 @@ MODELS = {
     "hyperbolic": (lambda mu, a, b: a / (1 + mu / b), [0.5, 1.0]),
     "power law": (lambda mu, a, b: a * mu ** -b, [0.3, 0.3]),
     "area fraction": (lambda mu, a, c: a * (1 - c * mu ** (2 / 3)), [0.5, 0.1]),
+    # beta = 1 is the old ln A linear in M claim
+    "stretched exp": (lambda mu, a, c, beta: a * np.exp(-(mu / c) ** beta), [0.44, 4.0, 1.5]),
 }
 
 
