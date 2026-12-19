@@ -506,7 +506,7 @@ void quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
 
     float fX = 0.0f, fY = 0.0f;
 
-    float densCritical = M_PI * DENS_TO_PRESS / (0.2 * G * h); 
+    float densCritical = M_PI * DENS_TO_PRESS / (SF_ELL * G * h); 
     // float densCritical = 1.1;
     bool passJeans = true;
 

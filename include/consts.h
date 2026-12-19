@@ -45,6 +45,7 @@ namespace Consts {
     constexpr float NEIGHBOR_SKIN = 0.3f;
     constexpr float DENS_TO_PRESS = 0.006f;
     constexpr bool GRAD_H = true; // grad-h correction to the pressure force
+    constexpr float SF_ELL = 0.2f; // collapse wavelength is SF_ELL * h / pi, sets the star formation threshold
     constexpr float SF_ACCRETE_FRAC = 0.5f; // fraction of gas neighbors merged whole into a new star
     // stars soften with STAR_EPS, as sinks (Bate et al. 1995) with their formation h floored at it and accrete bound gas within STAR_ACC_PER_H * h
     constexpr float STAR_EPS = 0.05f;
