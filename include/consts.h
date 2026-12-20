@@ -96,6 +96,7 @@ namespace Consts {
     constexpr int LOG_SIM_TIME_INTERVAL = 5;
     constexpr bool LOG_ENERGY = false; 
     constexpr int LOG_ENERGY_INTERVAL = 1;
+    constexpr int OUTPUT_INTERVAL = 300; // frames between rewrites of the output files, a run cut short keeps its output
 
     constexpr int MASS_DISPLAY_THRESHOLD = 5;
     constexpr float VISIBILITY = 0.1;

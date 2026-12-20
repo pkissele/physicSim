@@ -88,12 +88,14 @@ class quadTreeSim {
 
         std::ostringstream buffer;
         std::ostringstream diagBuffer;
+        std::ostringstream sfBuffer;
         bool logEnergy = false;
         double simTime = 0.0;
         long long simTick = 0;
         bool binsReady = false;
         bool treeDirty = false;
         double accretedMass = 0.0;
+        float bhX = 0.0f, bhY = 0.0f;
         // energy removed by viscosity, accretion, star formation, adaptive softening
         double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0, softLoss = 0.0;
 };

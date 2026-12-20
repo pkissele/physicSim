@@ -199,25 +199,31 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
         if(bodies.diffuse[i] == 0 && bodies.h[i] > 0.0f) {
             starCounter += 1;
             starMass += bodies.mass[i];
+        } else if (bodies.diffuse[i] == 0 && bodies.mass[i] > 0.0f) {
+            bhX = bodies.px[i];
+            bhY = bodies.py[i];
         }
     }
     buffer << starCounter << " " << starMass << endl;
 
-    if (simTime >= runTime) {
-        ostringstream mName;
-        mName << centMass;
-        string runName = "M" + mName.str() + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
+    bool done = simTime >= runTime;
+    ostringstream mName;
+    mName << centMass;
+    string runName = "M" + mName.str() + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
+    if (done || curStep % OUTPUT_INTERVAL == 0) {
+        filesystem::create_directories("output/sf");
         std::ofstream file("output/counter" + runName + ".txt");
-        cout << "wrote file" << endl;
         file << buffer.str();
+        std::ofstream sfFile("output/sf/sf" + runName + ".txt");
+        sfFile << sfBuffer.str();
         if (LOG_ENERGY) {
             filesystem::create_directories("output/diag");
             std::ofstream diagFile("output/diag/diag" + runName + ".txt");
             diagFile << diagBuffer.str();
         }
-        return true;
+        if (done) cout << "wrote file" << endl;
     }
-    return false;
+    return done;
 }
 
 
@@ -595,6 +601,8 @@ void quadTreeSim::formStar(int bInd) {
     bodies.diffuse[bInd] = 0;
     bodies.h[bInd] = hStar;
     if (logEnergy) sfLoss += bindBefore - localBinding(merged);
+    // formation time, radius from the black hole, mass
+    sfBuffer << simTime << " " << sqrt(sq(bodies.px[bInd] - bhX) + sq(bodies.py[bInd] - bhY)) << " " << bodies.mass[bInd] << endl;
 }
 
 
