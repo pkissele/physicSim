@@ -17,6 +17,7 @@
 
 #include "tree.h"
 #include "gl_utils.h"
+#include "utils.h"
 
 #include "consts.h"
 
@@ -41,7 +42,8 @@ int main(int argc, char** argv) {
     bool save_single_frame = false;
     bool HEADLESS = false;
 
-    // parse optional args
+    // parse optional args, NAME=value sets a run parameter
+    setParams(argc, argv);
     for (int i=1;i<argc;i++) {
         if ((string)argv[i] == "--save") save_frames = true;
         if ((string)argv[i] == "--headless") HEADLESS = true;

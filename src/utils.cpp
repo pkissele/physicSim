@@ -6,6 +6,8 @@
 #include <vector>
 #include <string>
 #include <random>
+#include <map>
+#include <variant>
 
 #include <GLFW/glfw3.h>
 
@@ -39,7 +41,11 @@ void randDisk(Bodies& b, double maxRad, double minRad) {
     for(int i = 0; i < b.N; ++i) {
         double theta = dist01(rngBody) * 2.0 * M_PI;
         // double r = (maxRad-minRad) * pow(dist01(rngBody), 1) + minRad;
-        double r = (maxRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
+        // tapered edge, same draw out to 3 widths past maxRad, kept with gaussian probability there
+        double outRad = maxRad + 3.0 * DISK_TAPER;
+        double r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
+        while (r > maxRad && dist01(rngBody) > exp(-sq((r - maxRad) / DISK_TAPER)))
+            r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
 
         Vec2 pos(r * cos(theta), r * sin(theta));
 
@@ -76,3 +82,29 @@ void setOrbitalVel(Bodies& b, float cx, float cy) {
 }
 
 
+
+
+// run parameters as NAME=value arguments, unknown names stop the run
+void setParams(int argc, char** argv) {
+    const map<string, variant<int*, float*, double*, bool*>> params = {
+        {"N", &N}, {"mass", &mass}, {"gravEpsilon", &gravEpsilon}, {"centMass", &centMass}, {"runSteps", &runSteps}, {"SEED", &SEED},
+        {"DENS_TO_PRESS", &DENS_TO_PRESS}, {"SF_ELL", &SF_ELL}, {"STAR_EPS", &STAR_EPS}, {"STAR_SINK", &STAR_SINK},
+        {"STAR_ACC_RAD", &STAR_ACC_RAD}, {"GAS_H_MIN", &GAS_H_MIN}, {"THICK_DISK", &THICK_DISK}, {"HALO_V", &HALO_V},
+        {"HALO_CORE", &HALO_CORE}, {"DISK_TAPER", &DISK_TAPER}, {"LOG_ENERGY", &LOG_ENERGY},
+        {"OUTPUT_INTERVAL", &OUTPUT_INTERVAL}, {"SNAP_INTERVAL", &SNAP_INTERVAL}};
+    for (int i = 1; i < argc; i++) {
+        string arg = argv[i];
+        size_t eq = arg.find('=');
+        if (eq == string::npos) continue;
+        auto it = params.find(arg.substr(0, eq));
+        if (it == params.end()) { cerr << "unknown parameter " << arg << endl; exit(1); }
+        string val = arg.substr(eq + 1);
+        visit([&](auto* p) {
+            using T = remove_pointer_t<decltype(p)>;
+            if constexpr (is_same_v<T, bool>) *p = val == "true" || val == "1";
+            else *p = (T)stod(val);
+        }, it->second);
+        cout << arg << endl;
+    }
+    gravEpsilonSq = sq(gravEpsilon);
+}

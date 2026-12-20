@@ -27,7 +27,8 @@
 using namespace Consts;
 using namespace std;
 
-static const float cs = std::sqrt(DENS_TO_PRESS);
+// set in the constructor, after the run parameters
+static float cs;
 
 
 
@@ -142,7 +143,7 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
                 }
             }
             // active sinks accrete, in order so each gas body goes to one star
-            if (STAR_SINK) for (int a = 0; a < nActive; a++) {
+            if (STAR_SINK || STAR_ACC_RAD > 0.0f) for (int a = 0; a < nActive; a++) {
                 int i = activeList[a];
                 if (!bodies.diffuse[i] && bodies.h[i] > 0.0f && bodies.mass[i] > 0.0f) accreteStar(i);
             }
@@ -206,7 +207,7 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
     }
     buffer << starCounter << " " << starMass << endl;
 
-    bool done = simTime >= runTime;
+    bool done = simTime >= runSteps / (double)FPS_TARGET;
     ostringstream mName;
     mName << centMass;
     string runName = "M" + mName.str() + "_s" + to_string(SEED) + "_e" + to_string(gravEpsilon);
@@ -407,7 +408,7 @@ void quadTreeSim::findDensity(int bInd) {
 
     float hLeaf = tree[bodyToLeaf[bInd]].size * 0.5f;
     float hMax = hAtBuild[bInd] * (1.0f + NEIGHBOR_SKIN * 0.5f);
-    float hMin = hLeaf * 0.1f;
+    float hMin = max(hLeaf * 0.1f, GAS_H_MIN);
     // start from last step's h
     float h = bodies.h[bInd] > 0.0f ? min(max(bodies.h[bInd], hMin), hMax) : hLeaf;
 
@@ -467,6 +468,11 @@ void quadTreeSim::findDensity(int bInd) {
     }
     bodies.hBooked[bInd] = h;
     bodies.dens[bInd] = density;
+    // scale height between the self-gravitating and black hole dominated limits
+    if (THICK_DISK && density > 1e-8f) {
+        float omega = sqrt(G * centMass / pow(sq(bX - bhX) + sq(bY - bhY) + gravEpsilonSq, 1.5f));
+        bodies.thick[bInd] = DENS_TO_PRESS / (M_PI * G * density + cs * omega);
+    }
     bodies.h[bInd] = h;
     // grad-h factor, 1 + (h / 2 rho) drho/dh in 2D
     float omega = density > 1e-8f ? 1.0f + 0.5f * h * dRhoDh / density : 1.0f;
@@ -522,7 +528,8 @@ void quadTreeSim::computePressureAccel(int bInd, std::vector<int>& unstable) {
 
     float fX = 0.0f, fY = 0.0f;
 
-    float densCritical = M_PI * DENS_TO_PRESS / (SF_ELL * G * h); 
+    // a self-gravitating layer of thickness c_s^2 / (pi G Sigma) doubles the critical surface density
+    float densCritical = (THICK_DISK ? 2.0f : 1.0f) * M_PI * DENS_TO_PRESS / (SF_ELL * G * h); 
     // float densCritical = 1.1;
     bool passJeans = true;
 
@@ -620,7 +627,7 @@ void quadTreeSim::formStar(int bInd) {
 void quadTreeSim::accreteStar(int sInd) {
     static vector<int> merged;
     merged.assign(1, sInd);
-    float rAcc2 = sq(STAR_ACC_PER_H * bodies.h[sInd]);
+    float rAcc2 = sq(STAR_SINK ? STAR_ACC_PER_H * bodies.h[sInd] : STAR_ACC_RAD);
     float sX = bodies.px[sInd], sY = bodies.py[sInd];
 
     int nInd = 0;
@@ -649,8 +656,11 @@ void quadTreeSim::accreteStar(int sInd) {
     }
     if (merged.size() > 1) {
         double bindBefore = logEnergy ? localBinding(merged) : 0.0;
+        float mBefore = bodies.mass[sInd];
         mergeBodies(sInd, merged);
         if (logEnergy) sfLoss += bindBefore - localBinding(merged);
+        // accreted gas is logged as formed mass at the star
+        sfBuffer << simTime << " " << sqrt(sq(bodies.px[sInd] - bhX) + sq(bodies.py[sInd] - bhY)) << " " << bodies.mass[sInd] - mBefore << endl;
     }
 }
 
@@ -731,7 +741,7 @@ void quadTreeSim::mergeBodies(int bInd, const std::vector<int>& merged) {
 // larger of the pair's softenings keeps forces symmetric
 float quadTreeSim::softSq(int bInd) {
     // gas and sink stars soften with h, black hole with gravEpsilon
-    if (ADAPTIVE_SOFT && bodies.h[bInd] > 0.0f) return sq(SOFT_PER_H * bodies.h[bInd]);
+    if (ADAPTIVE_SOFT && bodies.h[bInd] > 0.0f) return sq(max(SOFT_PER_H * bodies.h[bInd], bodies.thick[bInd]));
     return gravEpsilonSq;
 }
 
@@ -775,6 +785,14 @@ void quadTreeSim::computeAccel(int bInd, float thetaIn, vector<float>& axOut, ve
         } else {
             nInd = node.firstChild;
         }
+    }
+    // static cored isothermal halo centered on the black hole, doubled potential since energies are summed as m phi / 2
+    if (HALO_V > 0.0f) {
+        float hX = bodies.px[bInd] - bhX, hY = bodies.py[bInd] - bhY;
+        float d2 = sq(hX) + sq(hY) + sq(HALO_CORE);
+        totAccX -= sq(HALO_V) * hX / d2;
+        totAccY -= sq(HALO_V) * hY / d2;
+        if (DO_INFO) pot += sq(HALO_V) * log(d2);
     }
     axOut[bInd] = totAccX;
     ayOut[bInd] = totAccY;
@@ -1058,6 +1076,7 @@ void quadTreeSim::refitTree() {
 
 quadTreeSim::quadTreeSim(int N_, double mass, double size, double viewW_, double viewH_) : N(N_), viewW(viewW_), viewH(viewH_), bodies(N_) {
     // Initialize 
+    cs = std::sqrt(DENS_TO_PRESS);
     nodeCnt = 0;
     bodyCost.assign(N, 1.0f);
     tree.resize(N * 8);
@@ -1126,6 +1145,8 @@ quadTreeSim::quadTreeSim(int N_, double mass, double size, double viewW_, double
         bodies.vx[i] += -com[2];
         bodies.vy[i] += -com[3];
     }
+    bhX = bodies.px[0];
+    bhY = bodies.py[0];
 
     // Remove central body velocity
     int centralIdx = 0;

@@ -18,3 +18,4 @@ void randDisk(Bodies& b, double maxRad, double minRad);
 void randVels(Bodies& b, double maxRad);
 
 void setOrbitalVel(Bodies& b, float cx, float cy);
+void setParams(int argc, char** argv);
