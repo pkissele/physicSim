@@ -223,6 +223,16 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
         }
         if (done) cout << "wrote file" << endl;
     }
+    // N, time, then px py vx vy mass h as float arrays and diffuse as bytes
+    if (SNAP_INTERVAL > 0 && curStep % SNAP_INTERVAL == 0) {
+        filesystem::create_directories("output/snap");
+        std::ofstream snap("output/snap/snap" + runName + "_" + to_string(curStep) + ".bin", ios::binary);
+        snap.write((char*)&N, sizeof(int));
+        snap.write((char*)&simTime, sizeof(double));
+        for (auto* arr : {&bodies.px, &bodies.py, &bodies.vx, &bodies.vy, &bodies.mass, &bodies.h})
+            snap.write((char*)arr->data(), N * sizeof(float));
+        snap.write((char*)bodies.diffuse.data(), N);
+    }
     return done;
 }
 

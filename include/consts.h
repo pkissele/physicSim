@@ -97,6 +97,7 @@ namespace Consts {
     constexpr bool LOG_ENERGY = false; 
     constexpr int LOG_ENERGY_INTERVAL = 1;
     constexpr int OUTPUT_INTERVAL = 300; // frames between rewrites of the output files, a run cut short keeps its output
+    constexpr int SNAP_INTERVAL = 0; // frames between binary snapshots, 0 for none
 
     constexpr int MASS_DISPLAY_THRESHOLD = 5;
     constexpr float VISIBILITY = 0.1;
