@@ -38,10 +38,12 @@ namespace Consts {
     constexpr float ACCRETION_RAD = 0.3f; // matches initial disk inner edge
     inline float HALO_V = 0.0f; // circular velocity of a static cored isothermal dark matter halo, 0 for none
     inline float HALO_CORE = 1.0f;
-    inline float DISK_TAPER = 0.0f;
+    inline float DISK_TAPER = 0.0f; // gaussian width of the disk outer edge, 0 for a sharp edge
+    inline float DISK_SCALE = 0.0f; // exponential scale length of the disk surface density, 0 for none
     inline float INFLOW_RATE = 0.0f; // gas mass added per unit time on circular orbits between INFLOW_R_IN and INFLOW_R_OUT, 0 for none
     inline float INFLOW_R_IN = 11.0f;
-    inline float INFLOW_R_OUT = 12.0f; // gaussian width of the disk outer edge, 0 for a sharp edge
+    inline float INFLOW_R_OUT = 12.0f;
+    inline float INFLOW_VR = 0.0f; // inward radial velocity of added gas as a fraction of circular
 
     constexpr int LEAF_CAPACITY = 32;
     constexpr int BUILD_TASK_SIZE = 4096;
@@ -54,7 +56,7 @@ namespace Consts {
     inline float GAS_H_MIN = 0.0f; // floor on gas h, hydro below the star softening is unresolved anyway, 0 for none
     constexpr bool GRAD_H = true; // grad-h correction to the pressure force
     inline float SF_ELL = 0.2f; // collapse wavelength is SF_ELL * h / pi, sets the star formation threshold
-    constexpr float SF_ACCRETE_FRAC = 0.5f; // fraction of gas neighbors merged whole into a new star
+    inline float SF_ACCRETE_FRAC = 0.5f; // fraction of gas neighbors merged whole into a new star
     // stars soften with STAR_EPS, as sinks (Bate et al. 1995) with their formation h floored at it and accrete bound gas within STAR_ACC_PER_H * h
     inline float STAR_EPS = 0.05f;
     inline bool STAR_SINK = false;

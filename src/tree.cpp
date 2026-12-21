@@ -656,8 +656,8 @@ void quadTreeSim::injectGas(double dtMax) {
         bodies.diffuse[i] = 1;
         bodies.px[i] = bodies.px[bh] + r * cos(phi);
         bodies.py[i] = bodies.py[bh] + r * sin(phi);
-        bodies.vx[i] = bodies.vx[bh] - v * sin(phi);
-        bodies.vy[i] = bodies.vy[bh] + v * cos(phi);
+        bodies.vx[i] = bodies.vx[bh] - v * (sin(phi) + INFLOW_VR * cos(phi));
+        bodies.vy[i] = bodies.vy[bh] + v * (cos(phi) - INFLOW_VR * sin(phi));
         bodies.vxPred[i] = bodies.vx[i];
         bodies.vyPred[i] = bodies.vy[i];
         bodies.ax[i] = bodies.ay[i] = 0.0f;

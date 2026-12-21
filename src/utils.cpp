@@ -44,7 +44,8 @@ void randDisk(Bodies& b, double maxRad, double minRad) {
         // tapered edge, same draw out to 3 widths past maxRad, kept with gaussian probability there
         double outRad = maxRad + 3.0 * DISK_TAPER;
         double r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
-        while (r > maxRad && dist01(rngBody) > exp(-sq((r - maxRad) / DISK_TAPER)))
+        // exponential profile kept with probability exp(-(r - minRad) / DISK_SCALE)
+        while ((r > maxRad && dist01(rngBody) > exp(-sq((r - maxRad) / DISK_TAPER))) || (DISK_SCALE > 0.0f && dist01(rngBody) > exp(-(r - minRad) / DISK_SCALE)))
             r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
 
         Vec2 pos(r * cos(theta), r * sin(theta));
@@ -88,10 +89,10 @@ void setOrbitalVel(Bodies& b, float cx, float cy) {
 void setParams(int argc, char** argv) {
     const map<string, variant<int*, float*, double*, bool*>> params = {
         {"N", &N}, {"mass", &mass}, {"gravEpsilon", &gravEpsilon}, {"centMass", &centMass}, {"runSteps", &runSteps}, {"SEED", &SEED},
-        {"DENS_TO_PRESS", &DENS_TO_PRESS}, {"SF_ELL", &SF_ELL}, {"STAR_EPS", &STAR_EPS}, {"STAR_SINK", &STAR_SINK},
+        {"DENS_TO_PRESS", &DENS_TO_PRESS}, {"SF_ELL", &SF_ELL}, {"SF_ACCRETE_FRAC", &SF_ACCRETE_FRAC}, {"STAR_EPS", &STAR_EPS}, {"STAR_SINK", &STAR_SINK},
         {"STAR_ACC_RAD", &STAR_ACC_RAD}, {"GAS_H_MIN", &GAS_H_MIN}, {"THICK_DISK", &THICK_DISK}, {"HALO_V", &HALO_V},
-        {"HALO_CORE", &HALO_CORE}, {"DISK_TAPER", &DISK_TAPER},
-        {"INFLOW_RATE", &INFLOW_RATE}, {"INFLOW_R_IN", &INFLOW_R_IN}, {"INFLOW_R_OUT", &INFLOW_R_OUT}, {"LOG_ENERGY", &LOG_ENERGY},
+        {"HALO_CORE", &HALO_CORE}, {"DISK_TAPER", &DISK_TAPER}, {"DISK_SCALE", &DISK_SCALE},
+        {"INFLOW_RATE", &INFLOW_RATE}, {"INFLOW_R_IN", &INFLOW_R_IN}, {"INFLOW_R_OUT", &INFLOW_R_OUT}, {"INFLOW_VR", &INFLOW_VR}, {"LOG_ENERGY", &LOG_ENERGY},
         {"OUTPUT_INTERVAL", &OUTPUT_INTERVAL}, {"SNAP_INTERVAL", &SNAP_INTERVAL}};
     for (int i = 1; i < argc; i++) {
         string arg = argv[i];
