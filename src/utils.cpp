@@ -90,7 +90,8 @@ void setParams(int argc, char** argv) {
         {"N", &N}, {"mass", &mass}, {"gravEpsilon", &gravEpsilon}, {"centMass", &centMass}, {"runSteps", &runSteps}, {"SEED", &SEED},
         {"DENS_TO_PRESS", &DENS_TO_PRESS}, {"SF_ELL", &SF_ELL}, {"STAR_EPS", &STAR_EPS}, {"STAR_SINK", &STAR_SINK},
         {"STAR_ACC_RAD", &STAR_ACC_RAD}, {"GAS_H_MIN", &GAS_H_MIN}, {"THICK_DISK", &THICK_DISK}, {"HALO_V", &HALO_V},
-        {"HALO_CORE", &HALO_CORE}, {"DISK_TAPER", &DISK_TAPER}, {"LOG_ENERGY", &LOG_ENERGY},
+        {"HALO_CORE", &HALO_CORE}, {"DISK_TAPER", &DISK_TAPER},
+        {"INFLOW_RATE", &INFLOW_RATE}, {"INFLOW_R_IN", &INFLOW_R_IN}, {"INFLOW_R_OUT", &INFLOW_R_OUT}, {"LOG_ENERGY", &LOG_ENERGY},
         {"OUTPUT_INTERVAL", &OUTPUT_INTERVAL}, {"SNAP_INTERVAL", &SNAP_INTERVAL}};
     for (int i = 1; i < argc; i++) {
         string arg = argv[i];

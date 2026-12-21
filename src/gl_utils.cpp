@@ -67,7 +67,8 @@ GLuint attachVBO(int attribIndex, int components, int count) {
 
 void uploadBuffer(GLuint buf, const void* data, size_t bytes) {
     glBindBuffer(GL_ARRAY_BUFFER, buf);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, data);
+    // reallocates, the body count grows with gas inflow
+    glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 

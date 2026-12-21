@@ -277,6 +277,7 @@ void updateBuffer(globalState& shared, int ind, Bodies& bodies) {
     float maxDens = sorted[(int)(n * 0.98f)];
     float range = maxDens - minDens;
 
+    shared.buffers[ind].dens.resize(n);
     for (int i = 0; i < n; i++)
         shared.buffers[ind].dens[i] = range > 0 ? std::clamp((bodies.dens[i] - minDens) / range, 0.0f, 1.0f) : 0.0f;
 }

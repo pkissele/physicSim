@@ -38,7 +38,10 @@ namespace Consts {
     constexpr float ACCRETION_RAD = 0.3f; // matches initial disk inner edge
     inline float HALO_V = 0.0f; // circular velocity of a static cored isothermal dark matter halo, 0 for none
     inline float HALO_CORE = 1.0f;
-    inline float DISK_TAPER = 0.0f; // gaussian width of the disk outer edge, 0 for a sharp edge
+    inline float DISK_TAPER = 0.0f;
+    inline float INFLOW_RATE = 0.0f; // gas mass added per unit time on circular orbits between INFLOW_R_IN and INFLOW_R_OUT, 0 for none
+    inline float INFLOW_R_IN = 11.0f;
+    inline float INFLOW_R_OUT = 12.0f; // gaussian width of the disk outer edge, 0 for a sharp edge
 
     constexpr int LEAF_CAPACITY = 32;
     constexpr int BUILD_TASK_SIZE = 4096;

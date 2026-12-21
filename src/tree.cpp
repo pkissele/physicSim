@@ -44,6 +44,8 @@ bool quadTreeSim::step(double dtMax, int curStep, bool LOG_ENERGY, bool LOG_TIME
     long long blockEnd = simTick + TICKS_PER_BLOCK;
     int deepestBin = 0, substeps = 0;
 
+    if (INFLOW_RATE > 0.0f && binsReady) injectGas(dtMax);
+
     // first half-step velocity (kick) for every body
     if (!binsReady) {
         active.assign(N, 1);
@@ -620,6 +622,51 @@ void quadTreeSim::formStar(int bInd) {
     if (logEnergy) sfLoss += bindBefore - localBinding(merged);
     // formation time, radius from the black hole, mass
     sfBuffer << simTime << " " << sqrt(sq(bodies.px[bInd] - bhX) + sq(bodies.py[bInd] - bhY)) << " " << bodies.mass[bInd] << endl;
+}
+
+
+// gas inflow, new bodies join at the block boundary where every body is synchronized
+void quadTreeSim::injectGas(double dtMax) {
+    inflowCarry += INFLOW_RATE * dtMax / mass;
+    int k = (int)inflowCarry;
+    if (k == 0) return;
+    inflowCarry -= k;
+
+    int bh = 0;
+    double totMass = 0.0;
+    for (int i = 0; i < N; i++) {
+        totMass += bodies.mass[i];
+        if (bodies.mass[i] > bodies.mass[bh]) bh = i;
+    }
+    int n0 = N;
+    N += k;
+    bodies.N = N;
+    std::apply([&](auto*... arrPtrs) { ((arrPtrs->size() < (size_t)N ? arrPtrs->resize(N) : void()), ...); }, bodies.arrays());
+    if (tree.size() < (size_t)N * 8) { tree.resize(N * 8); treeCold.resize(N * 8); }
+    if (buildIndices.size() < (size_t)N) buildIndices.resize(N);
+    if (bodies.vxPred.size() < (size_t)N) { bodies.vxPred.resize(N); bodies.vyPred.resize(N); }
+
+    // circular orbits about the black hole in the enclosed mass, deepest bin so the first step is short
+    for (int i = n0; i < N; i++) {
+        double r = INFLOW_R_IN + (INFLOW_R_OUT - INFLOW_R_IN) * dist01(rngBody);
+        double phi = 2.0 * M_PI * dist01(rngBody);
+        double v = sqrt(G * totMass / r);
+        bodies.mass[i] = mass;
+        bodies.size[i] = bodies.size[bh] / 5;
+        bodies.diffuse[i] = 1;
+        bodies.px[i] = bodies.px[bh] + r * cos(phi);
+        bodies.py[i] = bodies.py[bh] + r * sin(phi);
+        bodies.vx[i] = bodies.vx[bh] - v * sin(phi);
+        bodies.vy[i] = bodies.vy[bh] + v * cos(phi);
+        bodies.vxPred[i] = bodies.vx[i];
+        bodies.vyPred[i] = bodies.vy[i];
+        bodies.ax[i] = bodies.ay[i] = 0.0f;
+        bodies.h[i] = bodies.hBooked[i] = bodies.thick[i] = bodies.dens[i] = 0.0f;
+        bodies.omega[i] = 1.0f;
+        bodies.bin[i] = MAX_TIME_BIN;
+        bodies.tStart[i] = simTick;
+    }
+    treeDirty = true;
 }
 
 

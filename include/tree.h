@@ -26,6 +26,7 @@ class quadTreeSim {
         void computePressureAccel(int bInd, std::vector<int>& unstable);
 
         void formStar(int bInd);
+        void injectGas(double dtMax);
 
         void accreteStar(int sInd);
 
@@ -95,6 +96,7 @@ class quadTreeSim {
         bool binsReady = false;
         bool treeDirty = false;
         double accretedMass = 0.0;
+        double inflowCarry = 0.0;
         float bhX = 0.0f, bhY = 0.0f;
         // energy removed by viscosity, accretion, star formation, adaptive softening
         double viscLoss = 0.0, accLoss = 0.0, sfLoss = 0.0, softLoss = 0.0;
