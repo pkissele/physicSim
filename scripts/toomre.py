@@ -9,30 +9,30 @@ R_IN, R_OUT = 0.3, 12.0
 SOFT = 0.05
 
 
-def disk_sigma(r, gas_mass=GAS_MASS, taper=0.0):
+def disk_sigma(r, gas_mass=GAS_MASS, taper=0.0, scale=0.0):
     # randDisk draws r = R_IN + (R_OUT - R_IN) sqrt(u), so sigma rises as (r - R_IN) / r, times a gaussian past R_OUT with DISK_TAPER
-    shape = lambda x: (x - R_IN) / x * np.exp(-np.clip((x - R_OUT) / max(taper, 1e-9), 0, None) ** 2) * (x <= R_OUT + 3 * taper)
+    shape = lambda x: (x - R_IN) / x * np.exp(-np.clip((x - R_OUT) / max(taper, 1e-9), 0, None) ** 2) * (x <= R_OUT + 3 * taper) * (np.exp(-(x - R_IN) / scale) if scale > 0 else 1.0)
     x = np.linspace(R_IN, R_OUT + 3 * taper, 4000)
     # np.trapz on older numpy
     trap = getattr(np, "trapezoid", None) or np.trapz
     return gas_mass * shape(r) / trap(2 * np.pi * x * shape(x), x)
 
 
-def disk_gravity(rr, gas_mass=GAS_MASS, taper=0.0, n=1500):
+def disk_gravity(rr, gas_mass=GAS_MASS, taper=0.0, scale=0.0, n=1500):
     # inward in-plane force of the initial disk, 3D force law, by quadrature
     ra = np.linspace(R_IN, R_OUT + 3 * taper, n)
     th = np.linspace(0, 2 * np.pi, n, endpoint=False)
     RA, TH = np.meshgrid(ra, th)
-    dm = disk_sigma(RA, gas_mass, taper) * RA * (ra[1] - ra[0]) * (th[1] - th[0])
+    dm = disk_sigma(RA, gas_mass, taper, scale) * RA * (ra[1] - ra[0]) * (th[1] - th[0])
     X, Y = RA * np.cos(TH), RA * np.sin(TH)
     return -np.array([np.sum(dm * (X - r) / ((X - r) ** 2 + Y ** 2 + SOFT ** 2) ** 1.5) for r in rr])
 
 
-def unstable_fraction(mus, cs2, gas_mass=GAS_MASS, taper=0.0):
+def unstable_fraction(mus, cs2, gas_mass=GAS_MASS, taper=0.0, scale=0.0):
     # gas inside the first radius where Q drops below 1 is held stable by the shear of the black hole
     rr = np.linspace(R_IN + 0.05, R_OUT + 3 * taper - 0.5, 400)
-    sigma = disk_sigma(rr, gas_mass, taper)
-    gd = disk_gravity(rr, gas_mass, taper)
+    sigma = disk_sigma(rr, gas_mass, taper, scale)
+    gd = disk_gravity(rr, gas_mass, taper, scale)
     r_s, frac, q_min = [], [], []
     for mu in mus:
         om2 = (mu * gas_mass / rr ** 2 + gd) / rr
