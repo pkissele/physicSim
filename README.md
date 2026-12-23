@@ -26,3 +26,17 @@ Simulation of Feedback Mechanisms Arising From Diversely Seeded Star and Black H
 5. Run 'cmake --build build' to compile the project
 6. Run './build/runSim' to execute the file
 7. Only step 6 is needed to run and only step 5 is needed if changes are made
+
+<br>
+
+**Running**
+- `./build/runSim --headless NAME=value ...` sets run parameters (registered in `setParams` in `src/utils.cpp`), e.g. `./build/runSim --headless centMass=15 THICK_DISK=true`
+- Star formation logs, diagnostics and snapshots are written to `output/`
+
+<br>
+
+**Scripts**
+- `sweep.sh`, `stellar.slurm`: parameter sweeps, locally and on a Slurm cluster
+- `benchmark.sh`, `bench.slurm`: timing benchmarks
+- `toomre.py`, `inflowQ.py`, `inflowFit.py`: Toomre and inflow analysis
+- `makeFigures.py`: figures for the paper

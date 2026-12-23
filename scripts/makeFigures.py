@@ -15,8 +15,7 @@ PC_PER_UNIT = 3.33
 
 @functools.cache
 def disk_profile(taper=0.0, scale=0.0, n=600):
-    # surface density and disk gravity of the initial disc, independent of mu and cs2 so computed once per shape
-    # randDisk draws r = R_IN + (R_OUT - R_IN) sqrt(u), so sigma rises as (r - R_IN) / r, gaussian past R_OUT with a taper
+    # initial disk surface density and gravity, cached per shape
     shape = lambda r: (r - R_IN) / r * np.exp(-np.clip((r - R_OUT) / max(taper, 1e-9), 0, None) ** 2) * (r <= R_OUT + 3 * taper) * (np.exp(-(r - R_IN) / scale) if scale > 0 else 1.0)
     x = np.linspace(R_IN, R_OUT + 3 * taper, 4000)
     norm = np.trapezoid(2 * np.pi * x * shape(x), x)
@@ -32,7 +31,7 @@ def disk_profile(taper=0.0, scale=0.0, n=600):
 
 
 def disk_q_min(mu, cs2, taper=0.0, halo_v=0.0, n=600, kappa_at_min=False, scale=0.0):
-    # minimum Toomre Q of the initial disc, black hole, disk and halo gravity
+    # minimum Toomre Q of the initial disk
     rr, sigma, gd = disk_profile(taper, scale, n)
     om2 = (mu * GAS_MASS / rr ** 2 + gd) / rr + halo_v ** 2 / (rr ** 2 + 1.0)
     kappa = np.sqrt(np.clip(np.gradient(rr ** 4 * om2, rr) / rr ** 3, 0, None))
@@ -41,7 +40,7 @@ def disk_q_min(mu, cs2, taper=0.0, halo_v=0.0, n=600, kappa_at_min=False, scale=
 
 
 def sf_logs(folder):
-    # star formation logs keyed by mu and seed, including runs stopped by the time limit
+    # star formation logs by mu and seed
     runs = {}
     for f in glob.glob(f"{folder}/output/sf/sf*.txt") + glob.glob(f"{folder}/work/*/output/sf/sf*.txt"):
         m = re.search(r"sfM([\d.]+)_s(\d+)_", f)
@@ -63,7 +62,7 @@ plt.rcParams.update({"font.size": 8, "axes.labelsize": 9, "xtick.labelsize": 8, 
                      "xtick.major.width": 0.7, "ytick.major.width": 0.7, "xtick.minor.width": 0.5, "ytick.minor.width": 0.5,
                      "legend.frameon": False, "savefig.bbox": "tight", "savefig.pad_inches": 0.02, "xtick.minor.visible": True, "ytick.minor.visible": True, "legend.fontsize": 7, "legend.handlelength": 1.5})
 
-# SFE and time of the first star at 18 Myr against mu, means over seeds with standard errors
+# SFE and first star at 18 Myr against mu
 from scipy.optimize import curve_fit
 sweep = {}
 for path in glob.glob(f"{runs}/mu_N400000/output/counter*.txt"):
@@ -89,7 +88,7 @@ for ax in (ax_s, ax_t):
 fig.tight_layout()
 fig.savefig("sfeMu.pdf")
 
-# SFE against time, fiducial gas, seed mean and range with delayed-growth fits, and the fitted start and conversion times
+# SFE against time with growth-law fits
 from scipy.optimize import curve_fit
 logs, ends = {}, {}
 for name in ["long_N400000", "long2_N400000", "highmu_long_N400000"]:
@@ -140,20 +139,20 @@ fig.tight_layout(h_pad=0.6)
 fig.savefig("sfeTime.pdf")
 print("fits", {k: np.round(v, 2).tolist() for k, v in sorted(fits.items())})
 
-# outcome against the minimum Toomre Q of the initial disc
+# outcome against Q_min
 sets = [("long_N400000", 0.006), ("long2_N400000", 0.006), ("highmu_long_N400000", 0.006), ("cut_N800000", 0.006),
         ("cut2_N800000", 0.006), ("cs0.012_cut_N400000", 0.012), ("cs0.012_long_N400000", 0.012),
         ("cs0.012_N400000", 0.012), ("cs0.003_N800000", 0.003), ("cs0.003_highmu_N800000", 0.003),
         ("band_N400000", 0.006), ("bandwarm_N400000", 0.012), ("conv_N1600000", 0.006)]
 style = {0.003: ("#3b6fb6", "cold"), 0.006: ("#3a9a5b", "fiducial"), 0.012: ("#d08a1e", "warm")}
 def outcome(ax, groups):
-    # one marker per group and Q_min: filled if every seed formed stars, open if none did, half-filled if mixed
+    # one marker per Q_min, half-filled if mixed
     for y, (label, color, sweeps) in enumerate(groups):
         runs_by_q = {}
         for name, cs2, kw in sweeps:
             for (mu, seed), rows in sf_logs(f"{runs}/{name}").items():
                 runs_by_q.setdefault(round(disk_q_min(mu, cs2, **kw), 3), []).append(len(rows) > 0)
-        # markers closer than about one width alternate above and below the row
+        # stagger markers closer than one width
         qs = sorted(runs_by_q)
         dys, k = [], 0
         for i, q in enumerate(qs):
@@ -192,7 +191,7 @@ ax_b.set_xlim(0.2, 1.68)
 fig.tight_layout(h_pad=0.4)
 fig.savefig("qThreshold.pdf")
 
-# fraction of runs that form stars within 53 Myr against Q_min, by temperature
+# fraction forming stars against Q_min
 outcomes = {}
 for name, cs2 in sets:
     for (mu, seed), rows in sf_logs(f"{runs}/{name}").items():
@@ -225,7 +224,7 @@ ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.85))
 fig.tight_layout()
 fig.savefig("transition.pdf")
 
-# stellar mass formed inside and outside r_s against time, as a fraction of the gas, seed means and ranges
+# stellar mass formed inside and outside r_s
 long = {}
 for name in ["long_N400000", "long2_N400000", "highmu_long_N400000"]:
     long.update(sf_logs(f"{runs}/{name}"))
@@ -242,7 +241,7 @@ for ax, mu in zip(axes.flat, [m for m in r_s if m != 17.8]):
             keep = (rows[:, 1] < r_s[mu]) == inside if len(rows) else np.zeros(0, bool)
             curves.append(np.interp(t_grid, rows[keep, 0] * MYR_PER_UNIT, np.cumsum(rows[keep, 2]) / GAS_MASS, left=0) if keep.any() else 0 * t_grid)
         comp[inside] = np.array(curves)
-    # stack the seed mean of the runs that formed stars, inside below outside, with the range of the total
+    # seed means of runs that formed stars
     formed = [k for k, rows in enumerate(seeds) if len(rows)]
     share[mu] = comp[True][formed, -1] / (comp[True][formed, -1] + comp[False][formed, -1])
     inner, outer = comp[True][formed].mean(0), comp[False][formed].mean(0)
@@ -264,7 +263,7 @@ for ax in axes[1]:
     ax.set_xlabel("Time (Myr)")
 for ax in axes[:, 0]:
     ax.set_ylabel(r"$M_{\rm star} / M_{\rm gas}$")
-# share of the final stellar mass formed inside r_s, against Q_min
+# final share inside r_s against Q_min
 ax = axes[1, 2]
 qs = [disk_q_min(mu, 0.006) for mu in share]
 means = np.array([f.mean() for f in share.values()])
@@ -288,7 +287,7 @@ fig.legend(handles, [r"outside $r_{\rm s}$", r"inside $r_{\rm s}$ (stable at sta
 fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=0.6, w_pad=0.4)
 fig.savefig("radialSF.pdf")
 
-# time of the first star in units of 1 / kappa at the radius of Q_min, against (Q_c / Q_min)^2 - 1, where linear growth at kappa sqrt((Q_c / Q)^2 - 1) is a line of slope -1/2
+# onset time against Q_min with the delay law
 from scipy.optimize import curve_fit
 onsets, pts = {}, []
 for name, cs2 in sets + [("mu_N400000", 0.006)]:
@@ -305,7 +304,7 @@ _, q_pts, tk_pts = np.array([p for p in pts if p[1] < 1.07]).T
 print(f"onset fit C = {c_fit:.2f}, Q_c = {qc_fit:.3f}, rms log10 = {np.sqrt(np.mean(np.log10(tk_pts / growth(q_pts, c_fit, qc_fit)) ** 2)):.3f}")
 fig, ax = plt.subplots(figsize=(3.4, 2.5))
 for cs2 in (0.006, 0.012, 0.003):
-    # runs within 0.02 in Q_min and 0.06 dex in t_star kappa merge into one marker, area set by their number
+    # merge nearby runs, area by count
     left = sorted((q, np.log10(tk)) for c, q, tk in pts if c == cs2)
     groups = []
     while left:
@@ -335,12 +334,12 @@ fig.tight_layout()
 fig.savefig("onsetQ.pdf")
 
 
-# largest gas mass a black-hole-dominated disk can hold without forming stars, M_gas / M_BH = (1 - 1.5) c_s / v_c
+# starless gas mass against v_c
 fig, ax = plt.subplots(figsize=(3.4, 2.5))
 vc = np.logspace(np.log10(20), np.log10(300), 200)
 for cs, color in [(1, "#c4b5dc"), (3, "#8a6fb8"), (10, "#4b2f86")]:
     ax.fill_between(vc, cs / vc, 1.5 * cs / vc, color=color, alpha=0.85, lw=0, label=rf"{cs} km s$^{{-1}}$")
-# QSO1, Keplerian about 5e7 M_sun at 30 to 100 pc
+# QSO1 at 30-100 pc
 G_PC = 4.30e-3
 v_lo, v_hi = np.sqrt(G_PC * 5e7 / 100), np.sqrt(G_PC * 5e7 / 30)
 ax.axvspan(v_lo, v_hi, color="0.8", zorder=0)
@@ -358,7 +357,7 @@ ax.legend(title=r"$c_{\rm s}$", loc="lower left")
 fig.tight_layout()
 fig.savefig("turnOn.pdf")
 
-# inflow, measured first star against eq. lifetime with Q_min(t) and kappa from snapshots above Q_c (data/inflowQ.py, data/inflowFit.py)
+# inflow onsets, measured against predicted
 fig, ax = plt.subplots(figsize=(3.4, 2.7))
 rate, m_bh, r_ring, vr, kap, t_c, meas, pred = np.loadtxt("data/inflow.txt", unpack=True)
 for sel, marker, label in [((m_bh == 15) & (r_ring == 11.5) & (vr == 0), "o", "38 pc"), ((m_bh == 15) & (r_ring == 9), "s", "30 pc"), ((m_bh == 15) & (r_ring == 6.5), "^", "22 pc"), (m_bh == 7.5, "D", r"38 pc, $M_{\rm BH}/2$"), (vr > 0, "x", "38 pc, infall")]:
@@ -382,7 +381,7 @@ ax.legend(title="ring", loc="upper left", handletextpad=0.3)
 fig.tight_layout()
 fig.savefig("inflow.pdf")
 
-# performance, wall time per step from scripts/benchmark.sh: N, threads, seed, seconds
+# timing from benchmark.sh
 bench = sys.argv[2] if len(sys.argv) > 2 else None
 if bench:
     fig, axes = plt.subplots(1, 2, figsize=(7.1, 2.4))
@@ -431,7 +430,7 @@ if bench:
     fig.tight_layout()
     fig.savefig("perfThreads.pdf")
 
-# gas surface density and stars from snapshots of the visual-mode runs, one row per mu
+# disk maps from snapshots
 viz = sys.argv[3] if len(sys.argv) > 3 else None
 if viz:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

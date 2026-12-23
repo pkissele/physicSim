@@ -7,7 +7,7 @@ CS2, C, QC, MYR = 0.006, 3.91, 1.248, 53 / 240
 EDGES = np.linspace(0.3, 12.0, 48)
 
 def measure(path):
-    # Q_min of bins holding gas, its radius and kappa there, and the gas mass
+    # Q_min, its radius, kappa and gas mass
     t, mid, sigma, q = snapshot_q(path, CS2, EDGES)
     ok = sigma > 0.05 * sigma.max()
     i = np.flatnonzero(ok)[np.argmin(q[ok])]
@@ -36,7 +36,7 @@ for run in sorted(glob.glob(f"{sys.argv[1]}/inflow*_N80000/**/counter*.txt", rec
     rows = np.array([measure(p) for p in snaps])
     t, q, rq, kap, mg, nstar = rows.T
     pre = (t <= t_on) & (t > 0) & (nstar == 0)
-    # predicted onset: integrate s = kappa sqrt((Qc/Q)^2 - 1) over Q(t) interpolated in log between snapshots
+    # predicted onset from the delay law
     tt = np.linspace(0, t[-1], 20001)
     qt = np.exp(np.interp(tt, t[t > 0], np.log(q[t > 0])))
     kt = np.interp(tt, t[t > 0], kap[t > 0])

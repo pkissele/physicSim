@@ -1,14 +1,7 @@
 #!/bin/bash
-# mu x seed grid as in sweep.sh, runs packed onto whole nodes (pu-short allows 12 submitted / 8 running jobs per user)
-# upload from the local repo first:
-#   rsync -a --relative CMakeLists.txt external include src shaders scripts ~/stellar-remote/physicSim/repo/
-#   cp ../scripts/stellar.slurm ~/stellar-remote/physicSim/scripts/
-#   git rev-parse HEAD > ~/stellar-remote/physicSim/repo/commit.txt; git diff HEAD > ~/stellar-remote/physicSim/repo/uncommitted.patch
-# then on the stellar login node, from ~/physicSim (compute nodes have no cmake or headers, so this builds once and submits itself):
-#   bash scripts/stellar.slurm                                                                  full mu sweep
-#   MUS="0.01 0.316 10" SEEDS="1 2 3" N_BODIES=400000 SWEEP_NAME=conv_N400000 CPUS=16 bash scripts/stellar.slurm
-#   PARAMS="THICK_DISK=true HALO_V=0.7" sets any run parameter in consts.h at startup, give it its own SWEEP_NAME
-#   EXTRAS="INFLOW_RATE=0.01,INFLOW_R_IN=6 INFLOW_RATE=0.02" crosses the grid with these parameter sets, each in its own subfolder
+# mu x seed sweep on whole nodes, as in sweep.sh
+# run on the login node: bash scripts/stellar.slurm
+# MUS, SEEDS, N_BODIES, SWEEP_NAME, CPUS, PARAMS and EXTRAS set the grid and run parameters
 #SBATCH --job-name=physicSim
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -38,7 +31,7 @@ PMASS=$(awk "BEGIN{printf \"%.6g\", $GAS_MASS / $N_BODIES}")
 NRUNS=$((${#MU_LIST[@]} * ${#SEED_LIST[@]} * ${#EXTRA_LIST[@]}))
 export MUS="${MU_LIST[*]}" SEEDS="${SEED_LIST[*]}" EXTRAS="${EXTRA_LIST[*]}" N_BODIES STEPS CPUS SWEEP_NAME PARAMS
 
-# login node: build once, run parameters are set at startup, then submit one node per PER_NODE runs
+# login node: build once, then submit
 if [ -z "$SLURM_ARRAY_TASK_ID" ]; then
     module load gcc-toolset/13
     mkdir -p "$OUT/bin" "$OUT/output" "$HOME/physicSim/logs"
@@ -54,7 +47,7 @@ if [ -z "$SLURM_ARRAY_TASK_ID" ]; then
     exit 0
 fi
 
-# compute node: PER_NODE runs side by side, each pinned to its own CPUS cores
+# compute node: runs pinned to their own cores
 run() {
     local k=$1 slot=$2
     local per=$((${#MU_LIST[@]} * ${#SEED_LIST[@]}))
@@ -71,7 +64,7 @@ run() {
     echo "$args" > "$out/params_M${mass}_s${seed}.txt"
     OMP_NUM_THREADS=$CPUS taskset -c $((slot * CPUS))-$((slot * CPUS + CPUS - 1)) /usr/bin/time -f "M=$mass s=$seed wall %e s" "$OUT/bin/runSim" --headless $args > run.log
     cp -r output/. "$out/output/"
-    # home quota is tight, keep only the outputs
+    # keep only the outputs
     cd "$out" && rm -rf "$work"
     echo "Done mu=$mu M=$mass seed=$seed N=$N_BODIES"
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-# wall time per step, from the difference of two run lengths so startup and relaxation drop out
+# wall time per step from two run lengths
 BIN=$(realpath ${BIN:-build/runSim})
 NS=(${NS:-10000 20000 50000 100000 200000 500000 1000000})
 THREADS=(${THREADS:-1})

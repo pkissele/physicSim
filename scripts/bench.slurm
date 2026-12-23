@@ -1,6 +1,6 @@
 #!/bin/bash
-# timing benchmarks for the appendix on one whole node, serial build plus thread scaling
-# on the stellar login node, from ~/physicSim: bash scripts/bench.slurm (builds, then submits itself)
+# timing benchmarks on one node
+# run on the login node: bash scripts/bench.slurm
 #SBATCH --job-name=physicBench
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -18,7 +18,7 @@ module load gsl/2.6
 REPO=${REPO:-$HOME/physicSim/repo}
 OUT=$HOME/physicSim/runs/bench
 
-# login node: build the threaded and serial binaries once, then submit
+# login node: build, then submit
 if [ -z "$SLURM_JOB_ID" ]; then
     module load gcc-toolset/13
     mkdir -p "$OUT/bin" "$HOME/physicSim/logs"
@@ -37,7 +37,7 @@ if [ -z "$SLURM_JOB_ID" ]; then
     exit 0
 fi
 
-# compute node: one benchmark at a time so runs never share cores
+# compute node: one benchmark at a time
 cd "$OUT"
 BIN=$OUT/bin/runSim_serial OUT=$OUT/serial taskset -c 0 bash bin/benchmark.sh
 BIN=$OUT/bin/runSim_threaded OUT=$OUT/n16 THREADS=16 taskset -c 0-15 bash bin/benchmark.sh

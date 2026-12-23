@@ -26,3 +26,9 @@ _deps
 CMakeUserPresets.json
 
 
+
+output/
+runs/
+plots/
+__pycache__/
+/*.png

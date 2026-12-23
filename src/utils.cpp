@@ -44,7 +44,7 @@ void randDisk(Bodies& b, double maxRad, double minRad) {
         // tapered edge, same draw out to 3 widths past maxRad, kept with gaussian probability there
         double outRad = maxRad + 3.0 * DISK_TAPER;
         double r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
-        // exponential profile kept with probability exp(-(r - minRad) / DISK_SCALE)
+        // exponential profile
         while ((r > maxRad && dist01(rngBody) > exp(-sq((r - maxRad) / DISK_TAPER))) || (DISK_SCALE > 0.0f && dist01(rngBody) > exp(-(r - minRad) / DISK_SCALE)))
             r = (outRad-minRad) * pow(dist01(rngBody), 0.5) + minRad;
 
